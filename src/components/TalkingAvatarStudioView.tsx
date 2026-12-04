@@ -136,6 +136,14 @@ const CAPTION_PRESET_LABELS: Record<CaptionPreset, string> = {
   karaoke: 'wizard.captionKaraoke',
   cinematic: 'wizard.captionCinematic',
   neon_box: 'wizard.captionNeonBox',
+  word_pop: 'wizard.captionWordPop',
+  word_highlight: 'wizard.captionWordHighlight',
+  karaoke_fill: 'wizard.captionKaraokeFill',
+  viral_stroke: 'wizard.captionViralStroke',
+  typewriter: 'wizard.captionTypewriter',
+  word_bubble: 'wizard.captionWordBubble',
+  glow_word: 'wizard.captionGlowWord',
+  stacked_active: 'wizard.captionStackedActive',
 };
 
 function makeRequestId(): string {

@@ -12,6 +12,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { reportClientError } from '../lib/api.ts';
+import { ensureCaptionFontLoaded } from '../lib/captionFonts.ts';
 import { drawCaptionOnCanvas, getEffectiveCaptionPreset } from '../lib/captions.ts';
 import { t } from '../lib/i18n.ts';
 import {
@@ -39,6 +40,8 @@ interface ReelPlayerProps {
   title: string;
   scenes: SceneItem[];
   captionPreset: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
   captionsEnabled?: boolean;
   aspectRatio?: AspectRatio;
   musicAudioUrl?: string | null;
@@ -64,6 +67,8 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
   title,
   scenes,
   captionPreset,
+  captionFont = null,
+  languageCode = null,
   captionsEnabled = true,
   aspectRatio = '9:16',
   musicAudioUrl,
@@ -94,6 +99,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [fontRevision, setFontRevision] = useState(0);
 
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -345,7 +351,21 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
     noiseDims.height,
   ]);
 
-  // Render shared 5-preset captions onto overlay canvas so preview matches exported MP4 100%
+  // Load selected caption font on demand so live canvas immediately reflects changes
+  useEffect(() => {
+    if (!captionsEnabled || !captionFont) return;
+    let cancelled = false;
+    void ensureCaptionFontLoaded(captionFont).then((loaded) => {
+      if (!cancelled && loaded) {
+        setFontRevision((n) => n + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [captionsEnabled, captionFont]);
+
+  // Render shared captions onto overlay canvas so preview matches exported MP4 100%
   useEffect(() => {
     const canvas = captionCanvasRef.current;
     if (!canvas) return;
@@ -360,6 +380,8 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
       narrationText: activeEntry.scene.narration_text,
       progress: sceneProgress,
       preset: getEffectiveCaptionPreset(activeEntry.scene, { caption_preset: captionPreset }),
+      captionFont,
+      languageCode,
       aspectRatio,
       wordTimings: activeEntry.scene.word_timings,
       durationMs: activeEntry.scene.duration_ms,
@@ -372,6 +394,9 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
     activeEntry?.scene.duration_ms,
     sceneProgress,
     captionPreset,
+    captionFont,
+    languageCode,
+    fontRevision,
     aspectRatio,
   ]);
 
@@ -473,6 +498,8 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
         title,
         scenes: scenesWithEffects,
         captionPreset,
+        captionFont,
+        languageCode,
         captionsEnabled,
         aspectRatio,
         musicUrl: musicAudioUrl,

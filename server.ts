@@ -56,6 +56,11 @@ import {
   REFERENCE_UPLOAD_CONFIG,
 } from './src/shared/referenceConfig.ts';
 import {
+  DEFAULT_CAPTION_FONT,
+  getCaptionFontOption,
+  normalizeCaptionFont,
+} from './src/shared/renderSpec.ts';
+import {
   CAPTION_PRESETS,
   MOTION_PRESETS,
   TRANSITION_PRESETS,
@@ -210,6 +215,7 @@ import {
   checkFfmpegAvailable,
   releaseActiveRenderJob,
   runRenderVideoJob,
+  verifyBundledCaptionFonts,
 } from './server/renderer.ts';
 import {
   getSharedFalApiKey,
@@ -3086,7 +3092,8 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
     sfx_enabled: z.boolean().optional().default(false),
     voice_speed: z.number().min(0.85).max(1.15).default(1.0),
     music_track_id: z.string().nullable().optional(),
-    caption_preset: z.enum(['bold_pop', 'minimal', 'karaoke', 'cinematic', 'neon_box']).default('bold_pop'),
+    caption_preset: z.enum(CAPTION_PRESETS).default('bold_pop'),
+    caption_font: z.string().max(80).nullable().optional(),
     captions_enabled: z.boolean().optional(),
     length_tier: z.number().min(MIN_DURATION_SECONDS).max(MAX_DURATION_SECONDS).optional(),
     duration_seconds: z.number().min(MIN_DURATION_SECONDS).max(MAX_DURATION_SECONDS).optional(),
@@ -3372,6 +3379,15 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
     return res.status(400).json({ errorKey: 'wizard.lipsyncConsentRequired' });
   }
   const captionsEnabled = d.captions_enabled !== undefined ? Boolean(d.captions_enabled) : !isNoVoice;
+  if (d.caption_font && !getCaptionFontOption(d.caption_font)) {
+    return res.status(400).json({ errorKey: 'reel.invalidCaptionFont' });
+  }
+  const langFontRow = db
+    .prepare('SELECT caption_font FROM languages WHERE code = ?')
+    .get(effectiveReelLanguage) as { caption_font?: string } | undefined;
+  const resolvedCaptionFont = normalizeCaptionFont(
+    d.caption_font ?? langFontRow?.caption_font ?? DEFAULT_CAPTION_FONT,
+  );
 
   const pricingSettings = getVideoPricingSettings();
   const quote = quoteReelWithAddons({
@@ -3434,13 +3450,13 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
           id, user_id, title, niche_id, sub_niche_id, custom_niche_json, recipe_version, reel_language, topic,
           style_id, character_id, character_ids_json, character_mode, voice_id, voice_provider,
           premium_voice_id, sfx_enabled, voice_speed,
-          music_track_id, caption_preset, captions_enabled, length_tier, aspect_ratio, visual_density, status,
+          music_track_id, caption_preset, caption_font, captions_enabled, length_tier, aspect_ratio, visual_density, status,
           credits_quoted, credits_final, thumbnail_url, is_free_watermarked, references_json,
           request_id, completed_unseen, narration_source, narration_upload_id, narration_audio_ref,
           narration_duration_ms, narration_transcript, narration_word_timings_json,
           talking_character_enabled, lipsync_model, lipsync_consent_confirmed, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'creating', ?, ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'creating', ?, ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         projectId,
         user.id,
@@ -3461,6 +3477,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
         d.voice_speed,
         d.music_track_id ?? null,
         d.caption_preset,
+        resolvedCaptionFont,
         captionsEnabled ? 1 : 0,
         durationSeconds,
         aspectRatio,
@@ -4256,6 +4273,7 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
     voice_speed: z.number().min(0.75).max(1.5).optional().default(1.0),
     captions_enabled: z.boolean().optional(),
     caption_preset: z.enum(CAPTION_PRESETS).optional().default('bold_pop'),
+    caption_font: z.string().max(80).nullable().optional(),
   });
 
   const parsed = schema.safeParse(req.body ?? {});
@@ -4850,13 +4868,13 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
       `INSERT INTO projects (
         id, user_id, project_kind, title, niche_id, sub_niche_id, recipe_version, reel_language, topic,
         style_id, character_id, character_ids_json, character_mode,
-        voice_id, voice_speed, voice_provider, premium_voice_id, sfx_enabled, music_track_id, caption_preset, captions_enabled,
+        voice_id, voice_speed, voice_provider, premium_voice_id, sfx_enabled, music_track_id, caption_preset, caption_font, captions_enabled,
         length_tier, aspect_ratio, visual_density, status, credits_quoted, credits_final,
         thumbnail_url, is_free_watermarked, references_json, request_id, completed_unseen,
         video_tier, video_mode, video_source_upload_id, video_options_json, generation_state_json,
         created_at, updated_at
       )
-      VALUES (?, ?, 'video', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'rich', 'creating', ?, 0, ?, ?, '[]', ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+      VALUES (?, ?, 'video', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'rich', 'creating', ?, 0, ?, ?, '[]', ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       projectId,
       user.id,
@@ -4875,6 +4893,7 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
       resolvedPremiumVoiceId,
       sfxEnabled ? 1 : 0,
       d.caption_preset ?? 'bold_pop',
+      d.caption_font ? normalizeCaptionFont(d.caption_font) : null,
       captionsEnabledFlag,
       durationSeconds,
       effectiveOrientation,
@@ -5780,11 +5799,16 @@ app.patch('/api/projects/:id', requireAuth, (req, res) => {
     title: z.string().min(1).max(100).optional(),
     music_track_id: z.string().nullable().optional(),
     caption_preset: z.enum(CAPTION_PRESETS).optional(),
+    caption_font: z.string().max(80).nullable().optional(),
     captions_enabled: z.boolean().optional(),
     apply_caption_to_all_scenes: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ errorKey: 'reel.actionError' });
+
+  if (parsed.data.caption_font !== undefined && parsed.data.caption_font !== null && !getCaptionFontOption(parsed.data.caption_font)) {
+    return res.status(400).json({ errorKey: 'reel.invalidCaptionFont' });
+  }
 
   const now = new Date().toISOString();
   const sets: string[] = ['updated_at = ?'];
@@ -5802,6 +5826,14 @@ app.patch('/api/projects/:id', requireAuth, (req, res) => {
   if (parsed.data.caption_preset !== undefined) {
     sets.push('caption_preset = ?');
     vals.push(parsed.data.caption_preset);
+  }
+  if (parsed.data.caption_font !== undefined) {
+    sets.push('caption_font = ?');
+    vals.push(
+      parsed.data.caption_font === null
+        ? null
+        : normalizeCaptionFont(parsed.data.caption_font),
+    );
   }
   if (parsed.data.captions_enabled !== undefined) {
     sets.push('captions_enabled = ?');
@@ -8216,6 +8248,7 @@ registerUgcRoutes(app, {
 });
 
 async function startServer() {
+  verifyBundledCaptionFonts();
   if (isSupabaseConfigured()) {
     void ensureRequiredStorageBuckets();
   }

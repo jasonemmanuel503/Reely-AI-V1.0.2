@@ -19,6 +19,11 @@ import {
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { t } from '../lib/i18n.ts';
+import {
+  DEFAULT_CAPTION_FONT,
+  normalizeCaptionFont,
+} from '../shared/renderSpec.ts';
+import { CaptionFontPicker } from './CaptionFontPicker.tsx';
 import { CaptionStylePicker } from './CaptionStylePicker.tsx';
 import { VoicePicker } from './VoicePicker.tsx';
 import {
@@ -380,8 +385,12 @@ export const CreateWizard: React.FC<{
       setLanguage(defaultLanguage);
       const nextVoice = pickDefaultVoiceId(catalog.voices, defaultLanguage, onlyFreeCredits);
       if (nextVoice) setVoiceId(nextVoice);
+      if (!captionFontTouched) {
+        const langFont = catalog.languages.find((l) => l.code === defaultLanguage)?.caption_font;
+        setCaptionFont(normalizeCaptionFont(langFont ?? DEFAULT_CAPTION_FONT));
+      }
     }
-  }, [defaultLanguage, catalog.voices, onlyFreeCredits]);
+  }, [defaultLanguage, catalog.voices, catalog.languages, onlyFreeCredits]);
   const [voiceSpeed, setVoiceSpeed] = useState<number>(() => {
     const raw = initialState?.voiceSpeed ?? 1.0;
     return Math.max(0.85, Math.min(1.15, raw));
@@ -427,6 +436,17 @@ export const CreateWizard: React.FC<{
   );
   const [captionTouched, setCaptionTouched] = useState<boolean>(() =>
     Boolean(initialState?.captionTouched)
+  );
+  const [captionFont, setCaptionFont] = useState<string>(() => {
+    if (initialState?.captionFont) {
+      return normalizeCaptionFont(initialState.captionFont);
+    }
+    const initLang = initialState?.reelLanguage || defaultLanguage || 'en';
+    const langFont = catalog.languages.find((l) => l.code === initLang)?.caption_font;
+    return normalizeCaptionFont(langFont ?? DEFAULT_CAPTION_FONT);
+  });
+  const [captionFontTouched, setCaptionFontTouched] = useState<boolean>(() =>
+    Boolean(initialState?.captionFontTouched)
   );
   const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() => {
     if (initialState?.captionsEnabled !== undefined) {
@@ -915,6 +935,8 @@ export const CreateWizard: React.FC<{
       customVoiceUploadId: isCustomNarration ? customVoiceUploadId : null,
       musicTrackId: musicId,
       captionPreset,
+      captionFont,
+      captionFontTouched,
       captionsEnabled,
       captionsTouched,
       captionTouched,
@@ -960,6 +982,8 @@ export const CreateWizard: React.FC<{
       customVoiceUploadId,
       musicId,
       captionPreset,
+      captionFont,
+      captionFontTouched,
       captionsEnabled,
       captionsTouched,
       captionTouched,
@@ -1706,6 +1730,7 @@ export const CreateWizard: React.FC<{
           narration_transcript: isCustomNarration ? narrationTranscript.trim() : undefined,
           music_track_id: musicId,
           caption_preset: captionPreset,
+          caption_font: captionFont,
           captions_enabled: captionsEnabled,
           length_tier: effectiveLength,
           duration_seconds: effectiveLength,
@@ -2723,6 +2748,10 @@ export const CreateWizard: React.FC<{
                     onlyFreeCredits
                   );
                   if (fallbackVoice) setVoiceId(fallbackVoice);
+                  if (!captionFontTouched) {
+                    const langFont = catalog.languages.find((l) => l.code === nextLang)?.caption_font;
+                    setCaptionFont(normalizeCaptionFont(langFont ?? DEFAULT_CAPTION_FONT));
+                  }
                 }}
                 voiceId={selectedVoice?.id ?? voiceId}
                 onSelectStandardVoice={(nextVoiceId) => setVoiceId(nextVoiceId)}
@@ -3120,16 +3149,32 @@ export const CreateWizard: React.FC<{
             </div>
 
             {captionsEnabled && (
-              <CaptionStylePicker
-                value={captionPreset}
-                onChange={(next) => {
-                  setCaptionTouched(true);
-                  setCaptionPreset(next);
-                }}
-                language={language}
-                label={t('wizard.captionStyleLabel')}
-                idPrefix="wizard-caption"
-              />
+              <div className="space-y-6">
+                <CaptionStylePicker
+                  value={captionPreset}
+                  onChange={(next) => {
+                    setCaptionTouched(true);
+                    setCaptionPreset(next);
+                  }}
+                  language={language}
+                  captionFont={captionFont}
+                  sampleImageUrl={
+                    selectedStyle?.cover_thumb_url || selectedStyle?.cover_asset_url || null
+                  }
+                  label={t('wizard.captionStyleLabel')}
+                  idPrefix="wizard-caption"
+                />
+                <CaptionFontPicker
+                  value={captionFont}
+                  onChange={(nextFont) => {
+                    setCaptionFontTouched(true);
+                    setCaptionFont(nextFont);
+                  }}
+                  language={language}
+                  label={t('wizard.captionFontLabel')}
+                  idPrefix="wizard-caption-font"
+                />
+              </div>
             )}
           </div>
         </div>
@@ -3215,6 +3260,10 @@ export const CreateWizard: React.FC<{
                 setLanguage(nextLang);
                 const nextVoice = pickDefaultVoiceId(catalog.voices, nextLang, onlyFreeCredits);
                 if (nextVoice) setVoiceId(nextVoice);
+                if (!captionFontTouched) {
+                  const langFont = catalog.languages.find((l) => l.code === nextLang)?.caption_font;
+                  setCaptionFont(normalizeCaptionFont(langFont ?? DEFAULT_CAPTION_FONT));
+                }
                 if (
                   effectiveVoiceProvider === 'eleven_v3' &&
                   selectedPremiumVoice &&

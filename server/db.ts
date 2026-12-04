@@ -337,6 +337,7 @@ export function initDatabase() {
       narration_word_timings_json TEXT NOT NULL DEFAULT '[]',
       music_track_id TEXT,
       caption_preset TEXT NOT NULL DEFAULT 'bold_pop',
+      caption_font TEXT,
       length_tier INTEGER NOT NULL DEFAULT 60,
       aspect_ratio TEXT NOT NULL DEFAULT '9:16',
       visual_density TEXT NOT NULL DEFAULT 'rich',
@@ -1062,6 +1063,9 @@ export function initDatabase() {
   }
   if (!projectColNames.has('custom_niche_json')) {
     db.exec('ALTER TABLE projects ADD COLUMN custom_niche_json TEXT');
+  }
+  if (!projectColNames.has('caption_font')) {
+    db.exec('ALTER TABLE projects ADD COLUMN caption_font TEXT');
   }
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_user_request_id ON projects(user_id, request_id) WHERE request_id IS NOT NULL',

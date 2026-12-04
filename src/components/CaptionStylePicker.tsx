@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
+import { ensureCaptionFontLoaded } from '../lib/captionFonts.ts';
 import { CAPTION_PRESET_OPTIONS, drawCaptionOnCanvas } from '../lib/captions.ts';
 import { t } from '../lib/i18n.ts';
 import type { CaptionPreset } from '../shared/types.ts';
@@ -19,12 +20,21 @@ const PRESET_HINT_KEYS: Record<CaptionPreset, string> = {
   karaoke: 'wizard.captionKaraokeDesc',
   cinematic: 'wizard.captionCinematicDesc',
   neon_box: 'wizard.captionNeonBoxDesc',
+  word_pop: 'wizard.captionWordPopDesc',
+  word_highlight: 'wizard.captionWordHighlightDesc',
+  karaoke_fill: 'wizard.captionKaraokeFillDesc',
+  viral_stroke: 'wizard.captionViralStrokeDesc',
+  typewriter: 'wizard.captionTypewriterDesc',
+  word_bubble: 'wizard.captionWordBubbleDesc',
+  glow_word: 'wizard.captionGlowWordDesc',
+  stacked_active: 'wizard.captionStackedActiveDesc',
 };
 
 const CANVAS_WIDTH = 540;
 const CANVAS_HEIGHT = 340;
 const LOOP_DURATION_MS = 3200;
 const MAX_FRAME_INTERVAL_MS = 45; // <= 24 fps cap
+const STATIC_PREVIEW_PROGRESS = 0.42;
 
 function drawBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -89,6 +99,7 @@ export interface CaptionStylePickerProps {
   value: CaptionPreset;
   onChange: (preset: CaptionPreset) => void;
   language?: string;
+  captionFont?: string | null;
   sampleImageUrl?: string | null;
   label?: string;
   idPrefix?: string;
@@ -99,6 +110,7 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
   value,
   onChange,
   language = 'en',
+  captionFont = null,
   sampleImageUrl = null,
   label,
   idPrefix,
@@ -112,6 +124,13 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
   const visiblePresetsRef = useRef<Set<CaptionPreset>>(new Set());
   const loadedImageRef = useRef<HTMLImageElement | null>(null);
   const [imageReadyToken, setImageReadyToken] = useState(0);
+  const [fontReadyToken, setFontReadyToken] = useState(0);
+  const [hoveredPreset, setHoveredPreset] = useState<CaptionPreset | null>(null);
+  const activeHoverRef = useRef<CaptionPreset | null>(null);
+  const selectedRef = useRef<CaptionPreset>(value);
+
+  selectedRef.current = value;
+  activeHoverRef.current = hoveredPreset;
 
   const prefersReducedMotion = useMemo(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -122,6 +141,20 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
     const code = (language || 'en').trim().toLowerCase().slice(0, 2);
     return SAMPLE_CAPTIONS_BY_LANG[code] ?? SAMPLE_CAPTIONS_BY_LANG.en;
   }, [language]);
+
+  // Load selected caption font on demand so live previews update immediately
+  useEffect(() => {
+    let cancelled = false;
+    if (!captionFont) return;
+    void ensureCaptionFontLoaded(captionFont).then((loaded) => {
+      if (!cancelled && loaded) {
+        setFontReadyToken((n) => n + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [captionFont]);
 
   // Preload optional sample scene image cleanly
   useEffect(() => {
@@ -166,12 +199,21 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
         progress,
         preset,
         aspectRatio: '9:16',
+        captionFont,
+        languageCode: language,
       });
     },
-    [sampleText],
+    [sampleText, captionFont, language],
   );
 
-  // Single shared requestAnimationFrame + IntersectionObserver + visibility pause loop
+  // Paint static frame for all presets whenever sample data, image, or font updates
+  useEffect(() => {
+    for (const opt of CAPTION_PRESET_OPTIONS) {
+      drawPresetFrame(opt.id, STATIC_PREVIEW_PROGRESS);
+    }
+  }, [drawPresetFrame, imageReadyToken, fontReadyToken]);
+
+  // Animate ONLY selected and hovered cards when visible on screen (<= 24 fps, paused offscreen)
   useEffect(() => {
     const visibleSet = visiblePresetsRef.current;
     let rafId = 0;
@@ -179,18 +221,57 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
     let observer: IntersectionObserver | null = null;
     const startMs = performance.now();
 
-    const drawAllVisible = (progress: number) => {
-      for (const opt of CAPTION_PRESET_OPTIONS) {
-        if (visibleSet.size === 0 || visibleSet.has(opt.id)) {
-          drawPresetFrame(opt.id, progress);
-        }
+    const getAnimatedTargets = (): CaptionPreset[] => {
+      const targets: CaptionPreset[] = [];
+      const sel = selectedRef.current;
+      const hov = activeHoverRef.current;
+      if (visibleSet.size === 0 || visibleSet.has(sel)) {
+        targets.push(sel);
       }
+      if (hov && hov !== sel && (visibleSet.size === 0 || visibleSet.has(hov))) {
+        targets.push(hov);
+      }
+      return targets;
     };
 
-    // Always paint an initial representative frame right away
-    for (const opt of CAPTION_PRESET_OPTIONS) {
-      drawPresetFrame(opt.id, 0.42);
-    }
+    const tick = (now: number) => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = 0;
+        return;
+      }
+      const targets = getAnimatedTargets();
+      if (targets.length === 0) {
+        rafId = 0;
+        return;
+      }
+      if (now - lastDrawMs >= MAX_FRAME_INTERVAL_MS) {
+        lastDrawMs = now;
+        const progress = ((now - startMs) % LOOP_DURATION_MS) / LOOP_DURATION_MS;
+        for (const preset of targets) {
+          drawPresetFrame(preset, progress);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const startTicker = () => {
+      if (
+        prefersReducedMotion ||
+        rafId ||
+        (typeof document !== 'undefined' && document.hidden) ||
+        getAnimatedTargets().length === 0
+      ) {
+        return;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const stopTicker = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
     if (typeof IntersectionObserver !== 'undefined') {
       observer = new IntersectionObserver(
@@ -202,10 +283,14 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
             if (!presetAttr) continue;
             if (entry.isIntersecting) {
               visibleSet.add(presetAttr);
-              drawPresetFrame(presetAttr, prefersReducedMotion ? 0.42 : ((performance.now() - startMs) % LOOP_DURATION_MS) / LOOP_DURATION_MS);
             } else {
               visibleSet.delete(presetAttr);
             }
+          }
+          if (getAnimatedTargets().length > 0) {
+            startTicker();
+          } else {
+            stopTicker();
           }
         },
         { threshold: 0.05 },
@@ -228,31 +313,6 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
       };
     }
 
-    const tick = (now: number) => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        rafId = 0;
-        return;
-      }
-      if (now - lastDrawMs >= MAX_FRAME_INTERVAL_MS) {
-        lastDrawMs = now;
-        const progress = ((now - startMs) % LOOP_DURATION_MS) / LOOP_DURATION_MS;
-        drawAllVisible(progress);
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const startTicker = () => {
-      if (rafId || (typeof document !== 'undefined' && document.hidden)) return;
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const stopTicker = () => {
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
-
     const handleVisibility = () => {
       if (document.hidden) {
         stopTicker();
@@ -274,7 +334,16 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
         document.removeEventListener('visibilitychange', handleVisibility);
       }
     };
-  }, [drawPresetFrame, prefersReducedMotion, imageReadyToken]);
+  }, [drawPresetFrame, prefersReducedMotion, imageReadyToken, fontReadyToken, value, hoveredPreset]);
+
+  // Reset previously hovered/unselected cards back to a crisp static frame
+  useEffect(() => {
+    for (const opt of CAPTION_PRESET_OPTIONS) {
+      if (opt.id !== value && opt.id !== hoveredPreset) {
+        drawPresetFrame(opt.id, STATIC_PREVIEW_PROGRESS);
+      }
+    }
+  }, [value, hoveredPreset, drawPresetFrame]);
 
   const handleRadioKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
     const count = CAPTION_PRESET_OPTIONS.length;
@@ -314,8 +383,8 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
         role="radiogroup"
         aria-labelledby={label ? groupLabelId : undefined}
         aria-label={label ? undefined : t('wizard.captionStyleLabel')}
-        className={`grid gap-2.5 sm:gap-3 ${
-          compact ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 md:grid-cols-3'
+        className={`grid grid-rows-2 grid-flow-col auto-cols-[minmax(160px,46%)] gap-2.5 overflow-x-auto snap-x snap-mandatory pb-2 sm:pb-0 sm:overflow-visible sm:grid-rows-none sm:grid-flow-row sm:auto-cols-auto sm:gap-3 ${
+          compact ? 'sm:grid-cols-3' : 'sm:grid-cols-2 md:grid-cols-3'
         }`}
       >
         {CAPTION_PRESET_OPTIONS.map((opt, idx) => {
@@ -332,8 +401,12 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
               aria-checked={selected}
               tabIndex={selected ? 0 : -1}
               onClick={() => onChange(opt.id)}
+              onMouseEnter={() => setHoveredPreset(opt.id)}
+              onMouseLeave={() => setHoveredPreset((cur) => (cur === opt.id ? null : cur))}
+              onFocus={() => setHoveredPreset(opt.id)}
+              onBlur={() => setHoveredPreset((cur) => (cur === opt.id ? null : cur))}
               onKeyDown={(e) => handleRadioKeyDown(e, idx)}
-              className={`group relative flex flex-col rounded-xl border text-left overflow-hidden min-w-0 min-h-[44px] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5540A] ${
+              className={`snap-start group relative flex flex-col rounded-xl border text-left overflow-hidden min-w-0 min-h-[44px] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5540A] ${
                 selected
                   ? 'border-[#FF6A1A] bg-[#FFF4EC] dark:bg-[#2A1810] ring-2 ring-[#FFE4D1] dark:ring-[#5C2B14]'
                   : 'border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19]'
@@ -381,3 +454,4 @@ export const CaptionStylePicker: React.FC<CaptionStylePickerProps> = ({
     </div>
   );
 };
+

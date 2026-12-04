@@ -66,7 +66,9 @@ import {
   type ClientVideoQuote,
   type VideoTier,
 } from '../shared/videoPricing.ts';
+import { CaptionFontPicker } from './CaptionFontPicker.tsx';
 import { CaptionStylePicker } from './CaptionStylePicker.tsx';
+import { DEFAULT_CAPTION_FONT, normalizeCaptionFont } from '../shared/renderSpec.ts';
 import { formatUploadApiError, uploadSignedFile } from './MediaUploader.tsx';
 import { UpgradePromptModal } from './UpgradePromptModal.tsx';
 import { VoicePicker } from './VoicePicker.tsx';
@@ -108,6 +110,7 @@ export interface VideoCreateDraftState {
   voiceSpeed?: number;
   captionsEnabled?: boolean;
   captionPreset?: CaptionPreset;
+  captionFont?: string;
 }
 
 interface VideoQuoteApiResponse {
@@ -328,6 +331,13 @@ export const VideoStudioView: React.FC<{
   const [captionPreset, setCaptionPreset] = useState<CaptionPreset>(
     () => initialDraft?.captionPreset ?? 'bold_pop',
   );
+  const [captionFont, setCaptionFont] = useState<string>(() =>
+    normalizeCaptionFont(
+      initialDraft?.captionFont ??
+        languages.find((l) => l.code === (initialDraft?.language ?? 'en'))?.caption_font ??
+        DEFAULT_CAPTION_FONT,
+    ),
+  );
 
   useEffect(() => {
     if (!styleId && styles.length > 0) {
@@ -482,6 +492,7 @@ export const VideoStudioView: React.FC<{
     voiceSpeed,
     captionsEnabled,
     captionPreset,
+    captionFont,
   ]);
 
   // Fetch authoritative server quote in Create Mode
@@ -924,6 +935,7 @@ export const VideoStudioView: React.FC<{
     voiceSpeed,
     captionsEnabled,
     captionPreset,
+    captionFont,
   });
 
   const handleSwitchVideoMode = (nextMode: VideoMode) => {
@@ -1253,6 +1265,7 @@ export const VideoStudioView: React.FC<{
           voice_speed: voiceSpeed,
           captions_enabled: effectiveNarration ? captionsEnabled : false,
           caption_preset: captionPreset,
+          caption_font: captionFont,
         }),
       });
       requestIdRef.current = crypto.randomUUID();
@@ -3760,14 +3773,25 @@ export const VideoStudioView: React.FC<{
                     </label>
 
                     {captionsEnabled && (
-                      <CaptionStylePicker
-                        value={captionPreset}
-                        onChange={setCaptionPreset}
-                        language={voiceLanguage}
-                        label={t('wizard.captionStyleLabel')}
-                        idPrefix="video-caption"
-                        compact
-                      />
+                      <div className="space-y-4">
+                        <CaptionStylePicker
+                          value={captionPreset}
+                          onChange={setCaptionPreset}
+                          language={voiceLanguage}
+                          captionFont={captionFont}
+                          label={t('wizard.captionStyleLabel')}
+                          idPrefix="video-caption"
+                          compact
+                        />
+                        <CaptionFontPicker
+                          value={captionFont}
+                          onChange={setCaptionFont}
+                          language={voiceLanguage}
+                          label={t('wizard.captionFontLabel')}
+                          idPrefix="video-caption-font"
+                          compact
+                        />
+                      </div>
                     )}
                   </div>
                 </div>

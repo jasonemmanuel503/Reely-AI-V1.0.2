@@ -58,9 +58,25 @@ export const CAPTION_PRESETS = [
   'karaoke',
   'cinematic',
   'neon_box',
+  'word_pop',
+  'word_highlight',
+  'karaoke_fill',
+  'viral_stroke',
+  'typewriter',
+  'word_bubble',
+  'glow_word',
+  'stacked_active',
 ] as const;
 
 export type CaptionPreset = (typeof CAPTION_PRESETS)[number];
+
+export {
+  CAPTION_FONTS,
+  CAPTION_FONT_OPTIONS,
+  DEFAULT_CAPTION_FONT,
+  type CaptionFont,
+  type CaptionFontOption,
+} from './captionFonts.ts';
 
 export type AspectRatio = '9:16' | '16:9';
 
@@ -710,6 +726,7 @@ export interface ProjectItem {
   music_track_id: string | null;
   music_title?: string | null;
   caption_preset: CaptionPreset;
+  caption_font?: string | null;
   captions_enabled?: boolean;
   length_tier: LengthTier;
   aspect_ratio?: AspectRatio;
@@ -940,6 +957,8 @@ export interface WizardStatePayload {
   narrationTranscript?: string;
   musicTrackId: string | null;
   captionPreset: CaptionPreset;
+  captionFont?: string;
+  captionFontTouched?: boolean;
   captionsEnabled?: boolean;
   captionsTouched?: boolean;
   captionTouched?: boolean;

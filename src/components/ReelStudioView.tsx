@@ -23,6 +23,8 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus.ts';
 import { ApiError, apiFetch, getAuthToken, saveScenesBulk, updateSceneCaptionPreset } from '../lib/api.ts';
 import { CAPTION_PRESET_OPTIONS, getEffectiveCaptionPreset } from '../lib/captions.ts';
 import { t } from '../lib/i18n.ts';
+import { DEFAULT_CAPTION_FONT, normalizeCaptionFont } from '../shared/renderSpec.ts';
+import { CaptionFontPicker } from './CaptionFontPicker.tsx';
 import { CaptionStylePicker } from './CaptionStylePicker.tsx';
 import { VoicePicker } from './VoicePicker.tsx';
 import {
@@ -1599,6 +1601,32 @@ export const ReelStudioView: React.FC<{
     }
   };
 
+  const handleSelectStudioCaptionFont = async (nextFont: string) => {
+    if (!project || savingCaption) return;
+    const normalizedFont = normalizeCaptionFont(nextFont);
+    setSavingCaption(true);
+    const prevProject = project;
+    try {
+      setProject((curr) => (curr ? { ...curr, caption_font: normalizedFont } : curr));
+      const res = await apiFetch<{ ok: true; updated_at?: string }>(
+        `/api/projects/${project.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ caption_font: normalizedFont }),
+        }
+      );
+      if (res?.updated_at) {
+        setProject((curr) => (curr ? { ...curr, updated_at: res.updated_at! } : curr));
+      }
+      showNotice('ok', t('reel.captionFontSaved'));
+    } catch (err) {
+      setProject(prevProject);
+      showNotice('err', err instanceof ApiError ? t(err.errorKey) : t('reel.actionError'));
+    } finally {
+      setSavingCaption(false);
+    }
+  };
+
   const handleResetSceneCaption = async (sceneId: string) => {
     if (!project || savingCaption) return;
     const targetScene = (project.scenes ?? []).find((s) => s.id === sceneId);
@@ -1847,6 +1875,8 @@ export const ReelStudioView: React.FC<{
                 title={project.title}
                 scenes={project.scenes ?? []}
                 captionPreset={project.caption_preset}
+                captionFont={project.caption_font ?? null}
+                languageCode={project.reel_language}
                 captionsEnabled={captionsEnabled}
                 aspectRatio={projectAspectRatio}
                 musicAudioUrl={activeMusic}
@@ -2711,8 +2741,22 @@ export const ReelStudioView: React.FC<{
                 value={pickerValue}
                 onChange={(next) => void handleSelectStudioCaption(next)}
                 language={project.reel_language}
+                captionFont={project.caption_font ?? null}
                 sampleImageUrl={sampleImageUrl}
                 idPrefix="studio-caption-picker"
+                compact
+              />
+
+              <CaptionFontPicker
+                value={
+                  project.caption_font ??
+                  languages.find((l) => l.code === project.reel_language)?.caption_font ??
+                  DEFAULT_CAPTION_FONT
+                }
+                onChange={(nextFont) => void handleSelectStudioCaptionFont(nextFont)}
+                language={project.reel_language}
+                label={t('reel.captionFontLabel')}
+                idPrefix="studio-caption-font-picker"
                 compact
               />
 

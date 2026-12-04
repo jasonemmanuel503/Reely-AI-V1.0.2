@@ -1,5 +1,6 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import type { AspectRatio, CaptionPreset, SceneItem } from '../shared/types';
+import { ensureCaptionFontLoaded } from './captionFonts';
 import { drawCaptionOnCanvas, getEffectiveCaptionPreset } from './captions';
 import {
   computeSceneTransformValues,
@@ -20,6 +21,8 @@ export interface ExportReelOptions {
   title: string;
   scenes: SceneItem[];
   captionPreset: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
   captionsEnabled?: boolean;
   aspectRatio?: AspectRatio;
   musicUrl?: string | null;
@@ -153,6 +156,8 @@ function drawSceneFrame(
     progress: number;
     globalTimeSec: number;
     captionPreset: CaptionPreset;
+    captionFont?: string | null;
+    languageCode?: string | null;
     captionsEnabled?: boolean;
     aspectRatio: AspectRatio;
     isWatermarked: boolean;
@@ -167,6 +172,8 @@ function drawSceneFrame(
     progress,
     globalTimeSec,
     captionPreset,
+    captionFont = null,
+    languageCode = null,
     captionsEnabled = true,
     aspectRatio,
     isWatermarked,
@@ -238,6 +245,8 @@ function drawSceneFrame(
       narrationText: scene.narration_text,
       progress,
       preset: getEffectiveCaptionPreset(scene, { caption_preset: captionPreset }),
+      captionFont,
+      languageCode,
       aspectRatio,
       wordTimings: scene.word_timings,
       durationMs: scene.duration_ms,
@@ -393,6 +402,8 @@ async function exportViaWebCodecsMp4(
       progress,
       globalTimeSec: tSec,
       captionPreset: options.captionPreset,
+      captionFont: options.captionFont,
+      languageCode: options.languageCode,
       captionsEnabled: options.captionsEnabled !== false,
       aspectRatio,
       isWatermarked: Boolean(options.isWatermarked),
@@ -539,6 +550,8 @@ async function exportViaMediaRecorderFallback(
         progress,
         globalTimeSec: elapsedSec,
         captionPreset: options.captionPreset,
+        captionFont: options.captionFont,
+        languageCode: options.languageCode,
         captionsEnabled: options.captionsEnabled !== false,
         aspectRatio,
         isWatermarked: Boolean(options.isWatermarked),
@@ -574,7 +587,16 @@ export async function exportReelVideo(options: ExportReelOptions): Promise<Expor
     options.scenes.reduce((acc, s) => acc + Math.max(500, s.duration_ms), 0) / 1000,
   );
 
-  // Preload all scene images and mix full audio offline in parallel
+  // Preload all scene images, selected caption font, and mix full audio offline in parallel
+  const fontReadyPromise =
+    options.captionsEnabled !== false && options.captionFont
+      ? ensureCaptionFontLoaded(options.captionFont).then(async () => {
+          if (typeof document !== 'undefined' && document.fonts?.ready) {
+            await document.fonts.ready;
+          }
+        })
+      : Promise.resolve();
+
   const [images, mixedAudio] = await Promise.all([
     Promise.all(options.scenes.map((sc) => loadImage(sc.image_url))),
     renderMixedAudioBuffer({
@@ -583,6 +605,7 @@ export async function exportReelVideo(options: ExportReelOptions): Promise<Expor
       musicVolume: options.musicVolume ?? 0.25,
       totalDurationSec,
     }),
+    fontReadyPromise,
   ]);
 
   options.onProgress?.(15);

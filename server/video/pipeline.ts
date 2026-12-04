@@ -171,6 +171,7 @@ interface VideoProjectRow {
   premium_voice_id: string | null;
   sfx_enabled?: number | null;
   caption_preset: string | null;
+  caption_font?: string | null;
   captions_enabled: number | null;
   aspect_ratio: string | null;
   length_tier: number | null;
@@ -1686,6 +1687,8 @@ export async function runGenerateVideoJob(
       narration: narrationEnabled,
       captionsEnabled: narrationEnabled ? Boolean(project.captions_enabled ?? 1) : false,
       captionPreset: normalizeCaptionPresetSafe(project.caption_preset),
+      captionFont: project.caption_font ?? null,
+      languageCode: project.reel_language ?? null,
       sfxEnabled: isProjectSfxEnabled,
       sfxMixDb: settings.sfx_mix_db,
       sceneAudioTracks,
@@ -2739,6 +2742,8 @@ export async function regenerateSingleVideoClip(
       narration: videoOptions.narration,
       captionsEnabled: videoOptions.narration ? Boolean(project.captions_enabled ?? 1) : false,
       captionPreset: normalizeCaptionPresetSafe(project.caption_preset),
+      captionFont: project.caption_font ?? null,
+      languageCode: project.reel_language ?? null,
       sfxEnabled: isProjectSfxEnabled,
       sfxMixDb: settings.sfx_mix_db,
       sceneAudioTracks: videoOptions.narration
@@ -3279,6 +3284,8 @@ export async function regenerateAnimatedVideoScene(
       narration: videoOptions.narration,
       captionsEnabled: videoOptions.narration ? Boolean(project.captions_enabled ?? 1) : false,
       captionPreset: normalizeCaptionPresetSafe(project.caption_preset),
+      captionFont: project.caption_font ?? null,
+      languageCode: project.reel_language ?? null,
       sfxEnabled: isProjectSfxEnabled,
       sfxMixDb: settings.sfx_mix_db,
       sceneAudioTracks: videoOptions.narration

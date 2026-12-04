@@ -9,14 +9,19 @@ import zlib from 'node:zlib';
 import {
   AUDIO_MIX_SPEC,
   buildTimedCaptionEvents,
+  CAPTION_FONT_OPTIONS,
   clampEffectPct,
+  DEFAULT_CAPTION_FONT,
   getAtmosphereParams,
+  getCaptionFontOption,
   getCaptionLayoutMetrics,
+  getCaptionMaxWords,
   getEffectiveCaptionPreset,
   getNoiseGridDimensions,
   getRenderDimensions,
   normalizeSceneEffects,
   RENDER_FPS,
+  resolveCaptionFontForScript,
   type SceneEffectValues,
   WATERMARK_TEXT,
   writeAtmosphereAndScrimRgbaBuffer,
@@ -41,9 +46,132 @@ const NOISE_LOOP_FPS = 8;
 
 const activeRenderJobs = new Set<string>();
 let cachedFfmpegAvailable: boolean | null = null;
+let cachedVerifiedFontFamilies: Set<string> | null = null;
 
 export function releaseActiveRenderJob(jobId: string): void {
   activeRenderJobs.delete(jobId);
+}
+
+// ---------------------------------------------------------------------------
+// Bundled Caption Fonts Verification & Filter Helpers
+// ---------------------------------------------------------------------------
+
+export function getCaptionFontsDir(): string {
+  const publicDir = path.resolve(process.cwd(), 'public', 'fonts');
+  if (fs.existsSync(publicDir)) return publicDir;
+  const distDir = path.resolve(process.cwd(), 'dist', 'fonts');
+  if (fs.existsSync(distDir)) return distDir;
+  return publicDir;
+}
+
+export interface CaptionFontsVerificationResult {
+  ok: boolean;
+  fontsDir: string;
+  availableFamilies: string[];
+  missingFiles: Array<{ family: string; fileName: string }>;
+}
+
+export function verifyBundledCaptionFonts(fontsDir?: string): CaptionFontsVerificationResult {
+  const resolvedDir = fontsDir ? path.resolve(fontsDir) : getCaptionFontsDir();
+  const availableFamilies: string[] = [];
+  const missingFiles: Array<{ family: string; fileName: string }> = [];
+
+  for (const opt of CAPTION_FONT_OPTIONS) {
+    let allPresent = true;
+    for (const fileSpec of opt.files) {
+      const fullPath = path.join(resolvedDir, fileSpec.fileName);
+      if (!fs.existsSync(fullPath)) {
+        allPresent = false;
+        missingFiles.push({ family: opt.family, fileName: fileSpec.fileName });
+        console.warn(
+          `[renderer] Missing bundled caption font file "${fileSpec.fileName}" for "${opt.family}" in ${resolvedDir}; falling back to Noto Sans when requested.`,
+        );
+      }
+    }
+    if (allPresent) {
+      availableFamilies.push(opt.family);
+    }
+  }
+
+  if (!fontsDir) {
+    cachedVerifiedFontFamilies = new Set(availableFamilies);
+  }
+
+  return {
+    ok: missingFiles.length === 0,
+    fontsDir: resolvedDir,
+    availableFamilies,
+    missingFiles,
+  };
+}
+
+function escapeFfmpegFilterPath(p: string): string {
+  return p
+    .replace(/\\/g, '\\\\')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'");
+}
+
+export function buildAssFilterExpr(assFilename: string, fontsDir?: string): string {
+  const resolvedDir = fontsDir ? path.resolve(fontsDir) : getCaptionFontsDir();
+  return `ass=${escapeFfmpegFilterPath(assFilename)}:fontsdir=${escapeFfmpegFilterPath(resolvedDir)}`;
+}
+
+export function resolveAssCaptionFont(params: {
+  requestedFont?: string | null;
+  languageCode?: string | null;
+  sampleText?: string | null;
+  fontsDir?: string;
+  availableFonts?: ReadonlySet<string>;
+}): { fontName: string; fellBackToNoto: boolean; reason: 'none' | 'script_fallback' | 'missing_font_file' } {
+  const scriptRes = resolveCaptionFontForScript({
+    chosenFont: params.requestedFont,
+    languageCode: params.languageCode,
+    sampleText: params.sampleText,
+  });
+
+  if (scriptRes.fellBackToNoto) {
+    return {
+      fontName: scriptRes.effectiveFont,
+      fellBackToNoto: true,
+      reason: 'script_fallback',
+    };
+  }
+
+  const targetOpt = getCaptionFontOption(scriptRes.effectiveFont);
+  if (!targetOpt) {
+    console.warn(`[renderer] Unknown caption font "${scriptRes.effectiveFont}"; falling back to Noto Sans.`);
+    return {
+      fontName: 'Noto Sans',
+      fellBackToNoto: true,
+      reason: 'missing_font_file',
+    };
+  }
+
+  let isPresent = false;
+  if (params.availableFonts) {
+    isPresent = params.availableFonts.has(targetOpt.family);
+  } else {
+    const resolvedDir = params.fontsDir ? path.resolve(params.fontsDir) : getCaptionFontsDir();
+    isPresent = targetOpt.files.every((f) => fs.existsSync(path.join(resolvedDir, f.fileName)));
+  }
+
+  if (!isPresent) {
+    console.warn(
+      `[renderer] Caption font "${targetOpt.family}" file(s) missing in font directory; falling back to Noto Sans.`,
+    );
+    return {
+      fontName: 'Noto Sans',
+      fellBackToNoto: true,
+      reason: 'missing_font_file',
+    };
+  }
+
+  return {
+    fontName: targetOpt.family,
+    fellBackToNoto: false,
+    reason: 'none',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +280,7 @@ function encodeRgbaPng(width: number, height: number, rgba: Uint8Array): Buffer 
 }
 
 // ---------------------------------------------------------------------------
-// ASS Subtitle Generator (matches all 5 caption presets in renderSpec.ts)
+// ASS Subtitle Generator (matches all 13 caption presets in renderSpec.ts)
 // ---------------------------------------------------------------------------
 
 function formatAssTime(sec: number): string {
@@ -179,55 +307,147 @@ function resolveAssStyleDefinition(params: {
   height: number;
   aspectRatio: AspectRatio;
   preset: CaptionPreset;
-}): { styleLine: string; useUpper: boolean } {
-  const { width, height, aspectRatio, preset } = params;
+  captionFont?: string | null;
+  languageCode?: string | null;
+  sampleText?: string | null;
+  fontsDir?: string;
+  availableFonts?: ReadonlySet<string>;
+}): { styleLine: string; useUpper: boolean; fontSize: number; resolvedFont: string } {
+  const { width, height, aspectRatio, preset, captionFont, languageCode, sampleText, fontsDir, availableFonts } =
+    params;
   const isLandscape = aspectRatio === '16:9';
   const metrics = getCaptionLayoutMetrics(width, height, aspectRatio);
   const scale = metrics.scale;
   const marginLR = Math.max(40, Math.round(metrics.safeMarginX));
 
+  const hasExplicitFont = Boolean(captionFont && captionFont.trim().length > 0);
+  const activeSet = availableFonts ?? cachedVerifiedFontFamilies ?? undefined;
+  const fontResolution = resolveAssCaptionFont({
+    requestedFont: hasExplicitFont ? captionFont : DEFAULT_CAPTION_FONT,
+    languageCode,
+    sampleText,
+    fontsDir,
+    availableFonts: activeSet,
+  });
+
+  // Preserve legacy Noto Sans / DejaVu Serif defaults for existing projects with no explicit caption_font,
+  // except new Phase 5 presets always use the resolved font (or Noto fallback when missing/script-unsupported).
+  const isLegacyPreset =
+    preset === 'bold_pop' ||
+    preset === 'minimal' ||
+    preset === 'karaoke' ||
+    preset === 'cinematic' ||
+    preset === 'neon_box';
+
+  let resolvedFont = fontResolution.fontName;
+  if (!hasExplicitFont && !fontResolution.fellBackToNoto && isLegacyPreset) {
+    resolvedFont = preset === 'cinematic' ? 'DejaVu Serif' : 'Noto Sans';
+  }
+
   let styleLine = '';
   let useUpper = false;
+  let fontSize = Math.round(54 * scale);
 
   if (preset === 'bold_pop') {
     useUpper = true;
-    const fontSize = Math.round(68 * scale);
+    fontSize = Math.round(68 * scale);
     const marginV = Math.round(height * (isLandscape ? 0.14 : 0.2));
-    styleLine = `Style: Default,Noto Sans,${fontSize},&H00FFFFFF,&H001A6AFF,&H000B0909,&HCC000000,1,0,0,0,100,100,2,0,1,7,3,2,${marginLR},${marginLR},${marginV},1`;
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H001A6AFF,&H000B0909,&HCC000000,1,0,0,0,100,100,2,0,1,7,3,2,${marginLR},${marginLR},${marginV},1`;
   } else if (preset === 'minimal') {
-    const fontSize = Math.round(42 * scale);
+    fontSize = Math.round(42 * scale);
     const marginV = Math.round(height * (isLandscape ? 0.12 : 0.17));
-    styleLine = `Style: Default,Noto Sans,${fontSize},&H00FFFFFF,&H00FFFFFF,&H702A170F,&H00000000,0,0,0,0,100,100,0,0,3,18,0,2,${marginLR},${marginLR},${marginV},1`;
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H00FFFFFF,&H702A170F,&H00000000,0,0,0,0,100,100,0,0,3,18,0,2,${marginLR},${marginLR},${marginV},1`;
   } else if (preset === 'karaoke') {
-    const fontSize = Math.round(52 * scale);
+    fontSize = Math.round(52 * scale);
     const marginV = Math.round(height * (isLandscape ? 0.14 : 0.2));
-    styleLine = `Style: Default,Noto Sans,${fontSize},&H00FFFFFF,&H000B9EF5,&H330B0909,&H00000000,1,0,0,0,100,100,1,0,3,22,0,2,${marginLR},${marginLR},${marginV},1`;
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H000B9EF5,&H330B0909,&H00000000,1,0,0,0,100,100,1,0,3,22,0,2,${marginLR},${marginLR},${marginV},1`;
   } else if (preset === 'cinematic') {
-    const fontSize = Math.round(44 * scale);
+    fontSize = Math.round(44 * scale);
     const marginV = Math.round(height * (isLandscape ? 0.1 : 0.12));
-    styleLine = `Style: Default,DejaVu Serif,${fontSize},&H00C7F3FE,&H00C7F3FE,&H00000000,&HE0000000,0,1,0,0,100,100,1,0,1,3,3,2,${marginLR},${marginLR},${marginV},1`;
-  } else {
-    // neon_box
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00C7F3FE,&H00C7F3FE,&H00000000,&HE0000000,0,1,0,0,100,100,1,0,1,3,3,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'neon_box') {
     useUpper = true;
-    const fontSize = Math.round(52 * scale);
+    fontSize = Math.round(52 * scale);
     const marginV = Math.round(height * (isLandscape ? 0.14 : 0.21));
-    styleLine = `Style: Default,Noto Sans,${fontSize},&H00FCFAF8,&H00F8BD38,&H1A0B0909,&H99EED322,1,0,0,0,100,100,2,0,3,22,3,2,${marginLR},${marginLR},${marginV},1`;
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FCFAF8,&H00F8BD38,&H1A0B0909,&H99EED322,1,0,0,0,100,100,2,0,3,22,3,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'word_pop') {
+    useUpper = true;
+    fontSize = Math.round(80 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.15 : 0.22));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H001A6AFF,&H000B0909,&HCC000000,1,0,0,0,100,100,2,0,1,8,3,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'word_highlight') {
+    fontSize = Math.round(58 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.14 : 0.2));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H0015CCFA,&H000B0909,&HCC000000,1,0,0,0,100,100,1,0,1,6,2,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'karaoke_fill') {
+    fontSize = Math.round(54 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.14 : 0.2));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00F8BD38,&H66FFFFFF,&H330B0909,&H00000000,1,0,0,0,100,100,1,0,3,16,0,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'viral_stroke') {
+    useUpper = true;
+    fontSize = Math.round(68 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.15 : 0.21));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H0047E0FD,&H00000000,&HE0000000,1,0,0,0,100,100,2,0,1,10,4,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'typewriter') {
+    fontSize = Math.round(46 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.14 : 0.19));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H001A6AFF,&H380B0909,&H00000000,1,0,0,0,100,100,1,0,3,14,0,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'word_bubble') {
+    fontSize = Math.round(48 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.14 : 0.2));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H001A6AFF,&H201B1818,&H80000000,1,0,0,0,100,100,1,0,3,12,2,2,${marginLR},${marginLR},${marginV},1`;
+  } else if (preset === 'glow_word') {
+    fontSize = Math.round(56 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.14 : 0.2));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00F8FAFC,&H00FFE66D,&H200B0909,&H00000000,1,0,0,0,100,100,1,0,1,5,0,2,${marginLR},${marginLR},${marginV},1`;
+  } else {
+    // stacked_active
+    fontSize = Math.round(44 * scale);
+    const marginV = Math.round(height * (isLandscape ? 0.14 : 0.2));
+    styleLine = `Style: Default,${resolvedFont},${fontSize},&H00FFFFFF,&H001A6AFF,&H000B0909,&HCC000000,1,0,0,0,100,100,1,0,1,6,3,2,${marginLR},${marginLR},${marginV},1`;
   }
 
-  return { styleLine, useUpper };
+  return { styleLine, useUpper, fontSize, resolvedFont };
+}
+
+function buildAssTypewriterWordReveal(escapedWord: string, durationMs: number): string {
+  const chars = Array.from(escapedWord);
+  if (chars.length <= 1) {
+    return escapedWord;
+  }
+  const safeDur = Math.max(80, Math.min(900, durationMs));
+  const stepMs = safeDur / chars.length;
+  return chars
+    .map((ch, idx) => {
+      const t0 = Math.round(idx * stepMs);
+      const t1 = Math.max(t0 + 25, Math.round((idx + 1) * stepMs));
+      return idx === 0 ? ch : `{\\alpha&HFF&\\t(${t0},${t1},\\alpha&H00&)}${ch}`;
+    })
+    .join('');
 }
 
 function buildAssDialogueLinesForWindow(params: {
   aspectRatio: AspectRatio;
   preset: CaptionPreset;
   useUpper: boolean;
+  baseFontSize?: number;
   narrationText: string;
   offsetSec: number;
   durationMs: number;
   pauseAfterMs: number;
   wordTimings?: WordTimestamp[] | null;
 }): string[] {
-  const { aspectRatio, preset, useUpper, narrationText, offsetSec, durationMs, pauseAfterMs, wordTimings } = params;
+  const {
+    aspectRatio,
+    preset,
+    useUpper,
+    baseFontSize = 44,
+    narrationText,
+    offsetSec,
+    durationMs,
+    pauseAfterMs,
+    wordTimings,
+  } = params;
   const events = buildTimedCaptionEvents({
     narrationText,
     durationMs,
@@ -240,11 +460,92 @@ function buildAssDialogueLinesForWindow(params: {
   const maxSec = Math.max(0.5, durationMs / 1000);
   const dialogueLines: string[] = [];
 
+  if (preset === 'karaoke_fill') {
+    const byChunk = new Map<number, typeof events>();
+    for (const ev of events) {
+      const list = byChunk.get(ev.chunkIdx) ?? [];
+      list.push(ev);
+      byChunk.set(ev.chunkIdx, list);
+    }
+
+    for (const chunkEvents of byChunk.values()) {
+      chunkEvents.sort((a, b) => a.activeWordIdx - b.activeWordIdx);
+      const firstEv = chunkEvents[0];
+      const lastEv = chunkEvents[chunkEvents.length - 1];
+      const localStart = Math.min(maxSec - 0.05, Math.max(0, firstEv.startSec));
+      const localEnd = Math.min(maxSec, Math.max(localStart + 0.05, lastEv.endSec));
+      if (localEnd <= localStart) continue;
+
+      const words = firstEv.words;
+      const chunkDurCs = Math.max(5, Math.round((localEnd - localStart) * 100));
+      const defaultCs = Math.max(5, Math.round(chunkDurCs / Math.max(1, words.length)));
+
+      const styledWords = words.map((rawWord, wi) => {
+        const word = escapeAssText(useUpper ? rawWord.toUpperCase() : rawWord);
+        const evForWord = chunkEvents.find((e) => e.activeWordIdx === wi);
+        const kfCs = evForWord
+          ? Math.max(5, Math.round(Math.max(0.05, evForWord.endSec - evForWord.startSec) * 100))
+          : defaultCs;
+        return `{\\kf${kfCs}}${word}`;
+      });
+
+      dialogueLines.push(
+        `Dialogue: 0,${formatAssTime(offsetSec + localStart)},${formatAssTime(offsetSec + localEnd)},Default,,0,0,0,,${styledWords.join(' ')}`,
+      );
+    }
+
+    return dialogueLines;
+  }
+
   for (let idx = 0; idx < events.length; idx++) {
     const ev = events[idx];
     const localStart = Math.min(maxSec - 0.05, Math.max(0, ev.startSec));
     const localEnd = Math.min(maxSec, Math.max(localStart + 0.05, ev.endSec));
     if (localEnd <= localStart) continue;
+
+    if (preset === 'word_pop') {
+      const word = escapeAssText((ev.words[0] || '').toUpperCase());
+      const tag = `{\\fscx76\\fscy76\\t(0,95,\\fscx118\\fscy118)\\t(95,210,\\fscx100\\fscy100)\\bord8\\shad3}${word}`;
+      dialogueLines.push(
+        `Dialogue: 0,${formatAssTime(offsetSec + localStart)},${formatAssTime(offsetSec + localEnd)},Default,,0,0,0,,${tag}`,
+      );
+      continue;
+    }
+
+    if (preset === 'typewriter') {
+      const priorWords = ev.words.slice(0, ev.activeWordIdx).map((w) => escapeAssText(w));
+      const activeRaw = escapeAssText(ev.words[ev.activeWordIdx] || '');
+      const wordDurMs = Math.round((localEnd - localStart) * 1000);
+      const revealedActive = buildAssTypewriterWordReveal(activeRaw, wordDurMs);
+      const segments = [...priorWords, revealedActive].filter(Boolean).join(' ');
+      const textWithCursor = `${segments}{\\c&H001A6AFF&}|{\\c&H00FFFFFF&}`;
+      dialogueLines.push(
+        `Dialogue: 0,${formatAssTime(offsetSec + localStart)},${formatAssTime(offsetSec + localEnd)},Default,,0,0,0,,${textWithCursor}`,
+      );
+      continue;
+    }
+
+    if (preset === 'stacked_active') {
+      const mid = ev.words.length > 2 ? Math.ceil(ev.words.length / 2) : ev.words.length;
+      const enlargedSize = Math.round(baseFontSize * 1.45);
+      const formatStackedWord = (rawWord: string, wi: number) => {
+        const word = escapeAssText(useUpper ? rawWord.toUpperCase() : rawWord);
+        if (wi === ev.activeWordIdx) {
+          return `{\\fs${enlargedSize}\\b1\\c&H001A6AFF&\\fscx108\\fscy108}${word}{\\fs${baseFontSize}\\c&H00FFFFFF&\\fscx100\\fscy100}`;
+        }
+        return word;
+      };
+      const topLine = ev.words.slice(0, mid).map((w, i) => formatStackedWord(w, i)).join(' ');
+      const bottomLine =
+        mid < ev.words.length
+          ? ev.words.slice(mid).map((w, i) => formatStackedWord(w, mid + i)).join(' ')
+          : '';
+      const combined = bottomLine ? `${topLine}\\N${bottomLine}` : topLine;
+      dialogueLines.push(
+        `Dialogue: 0,${formatAssTime(offsetSec + localStart)},${formatAssTime(offsetSec + localEnd)},Default,,0,0,0,,${combined}`,
+      );
+      continue;
+    }
 
     const styledWords = ev.words.map((rawWord, wi) => {
       const word = escapeAssText(useUpper ? rawWord.toUpperCase() : rawWord);
@@ -266,14 +567,37 @@ function buildAssDialogueLinesForWindow(params: {
       if (preset === 'cinematic') {
         return word;
       }
-      // neon_box
-      return wi === ev.activeWordIdx
-        ? `{\\c&H00F8BD38&}${word}{\\c&H00FCFAF8&}`
-        : word;
+      if (preset === 'neon_box') {
+        return wi === ev.activeWordIdx
+          ? `{\\c&H00F8BD38&}${word}{\\c&H00FCFAF8&}`
+          : word;
+      }
+      if (preset === 'word_highlight') {
+        return wi === ev.activeWordIdx
+          ? `{\\c&H0015CCFA&\\fscx108\\fscy108}${word}{\\c&H00FFFFFF&\\fscx100\\fscy100}`
+          : word;
+      }
+      if (preset === 'viral_stroke') {
+        return wi === ev.activeWordIdx
+          ? `{\\c&H0047E0FD&\\bord10\\shad4\\fscx110\\fscy110}${word}{\\c&H00FFFFFF&\\fscx100\\fscy100}`
+          : word;
+      }
+      if (preset === 'word_bubble') {
+        return wi === ev.activeWordIdx
+          ? `{\\3c&H001A6AFF&\\bord14}${word}{\\3c&H201B1818&\\bord11}`
+          : `{\\3c&H201B1818&\\bord11}${word}`;
+      }
+      if (preset === 'glow_word') {
+        return wi === ev.activeWordIdx
+          ? `{\\blur8\\bord6\\3c&H00F8BD38&\\c&H00FFE66D&\\fscx108\\fscy108}${word}{\\blur0\\bord5\\3c&H200B0909&\\c&H00F8FAFC&\\fscx100\\fscy100}`
+          : word;
+      }
+      return word;
     });
 
+    const separator = preset === 'word_bubble' ? '  ' : ' ';
     dialogueLines.push(
-      `Dialogue: 0,${formatAssTime(offsetSec + localStart)},${formatAssTime(offsetSec + localEnd)},Default,,0,0,0,,${styledWords.join(' ')}`,
+      `Dialogue: 0,${formatAssTime(offsetSec + localStart)},${formatAssTime(offsetSec + localEnd)},Default,,0,0,0,,${styledWords.join(separator)}`,
     );
   }
 
@@ -305,17 +629,45 @@ function buildSegmentAssContent(params: {
   height: number;
   aspectRatio: AspectRatio;
   preset: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
+  fontsDir?: string;
+  availableFonts?: ReadonlySet<string>;
   narrationText: string;
   durationMs: number;
   pauseAfterMs: number;
   wordTimings?: WordTimestamp[] | null;
 }): string {
-  const { width, height, aspectRatio, preset, narrationText, durationMs, pauseAfterMs, wordTimings } = params;
-  const { styleLine, useUpper } = resolveAssStyleDefinition({ width, height, aspectRatio, preset });
+  const {
+    width,
+    height,
+    aspectRatio,
+    preset,
+    captionFont,
+    languageCode,
+    fontsDir,
+    availableFonts,
+    narrationText,
+    durationMs,
+    pauseAfterMs,
+    wordTimings,
+  } = params;
+  const { styleLine, useUpper, fontSize } = resolveAssStyleDefinition({
+    width,
+    height,
+    aspectRatio,
+    preset,
+    captionFont,
+    languageCode,
+    sampleText: narrationText,
+    fontsDir,
+    availableFonts,
+  });
   const dialogueLines = buildAssDialogueLinesForWindow({
     aspectRatio,
     preset,
     useUpper,
+    baseFontSize: fontSize,
     narrationText,
     offsetSec: 0,
     durationMs,
@@ -330,6 +682,10 @@ export function buildMultiSceneAssContent(params: {
   height: number;
   aspectRatio: AspectRatio;
   preset: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
+  fontsDir?: string;
+  availableFonts?: ReadonlySet<string>;
   segments: Array<{
     startSec: number;
     durationSec: number;
@@ -338,8 +694,20 @@ export function buildMultiSceneAssContent(params: {
     wordTimings?: WordTimestamp[] | null;
   }>;
 }): string {
-  const { width, height, aspectRatio, preset, segments } = params;
-  const { styleLine, useUpper } = resolveAssStyleDefinition({ width, height, aspectRatio, preset });
+  const { width, height, aspectRatio, preset, captionFont, languageCode, fontsDir, availableFonts, segments } =
+    params;
+  const sampleText = segments.map((s) => s.narrationText || '').join(' ');
+  const { styleLine, useUpper, fontSize } = resolveAssStyleDefinition({
+    width,
+    height,
+    aspectRatio,
+    preset,
+    captionFont,
+    languageCode,
+    sampleText,
+    fontsDir,
+    availableFonts,
+  });
   const dialogueLines: string[] = [];
 
   for (const seg of segments) {
@@ -355,6 +723,7 @@ export function buildMultiSceneAssContent(params: {
       aspectRatio,
       preset,
       useUpper,
+      baseFontSize: fontSize,
       narrationText: seg.narrationText,
       offsetSec: Math.max(0, seg.startSec),
       durationMs,
@@ -601,6 +970,8 @@ export async function renderSingleSceneSegment(params: {
   height: number;
   aspectRatio: AspectRatio;
   captionPreset: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
   captionsEnabled?: boolean;
   isWatermarked: boolean;
 }): Promise<string> {
@@ -612,6 +983,8 @@ export async function renderSingleSceneSegment(params: {
     height,
     aspectRatio,
     captionPreset,
+    captionFont,
+    languageCode,
     captionsEnabled = true,
     isWatermarked,
   } = params;
@@ -729,6 +1102,8 @@ export async function renderSingleSceneSegment(params: {
     height,
     aspectRatio,
     preset: captionPreset,
+    captionFont,
+    languageCode,
     narrationText: captionsEnabled ? scene.narration_text || '' : '',
     durationMs,
     pauseAfterMs: scene.pause_after_ms ?? 400,
@@ -815,8 +1190,8 @@ export async function renderSingleSceneSegment(params: {
     currentLabel = 'noisy';
   }
 
-  // Burn voice-timed captions (ASS)
-  vFilters.push(`[${currentLabel}]ass=${assFilename}[captioned]`);
+  // Burn voice-timed captions (ASS with bundled fontsdir)
+  vFilters.push(`[${currentLabel}]${buildAssFilterExpr(assFilename)}[captioned]`);
   currentLabel = 'captioned';
 
   // Free-tier watermark
@@ -1215,8 +1590,10 @@ export async function runRenderVideoJob(projectId: string, jobId: string): Promi
           id: string;
           user_id: string;
           title: string;
+          reel_language?: string | null;
           aspect_ratio?: string | null;
           caption_preset?: string | null;
+          caption_font?: string | null;
           captions_enabled?: number;
           music_track_id?: string | null;
           is_free_watermarked?: number;
@@ -1244,6 +1621,8 @@ export async function runRenderVideoJob(projectId: string, jobId: string): Promi
     const aspectRatio: AspectRatio = project.aspect_ratio === '16:9' ? '16:9' : '9:16';
     const { width, height } = getRenderDimensions(aspectRatio);
     const captionPreset = (project.caption_preset || 'bold_pop') as CaptionPreset;
+    const captionFont = project.caption_font ?? null;
+    const languageCode = project.reel_language ?? null;
     const captionsEnabled =
       project.captions_enabled === undefined ? true : Boolean(project.captions_enabled);
     const isWatermarked = Boolean(project.is_free_watermarked);
@@ -1336,6 +1715,8 @@ export async function runRenderVideoJob(projectId: string, jobId: string): Promi
         height,
         aspectRatio,
         captionPreset: getEffectiveCaptionPreset(entry.scene, { caption_preset: captionPreset }),
+        captionFont,
+        languageCode,
         captionsEnabled,
         isWatermarked,
       });
@@ -1521,8 +1902,10 @@ export async function renderProjectAssetsInline(params: {
   const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as
     | {
         id: string;
+        reel_language?: string | null;
         aspect_ratio?: string | null;
         caption_preset?: string | null;
+        caption_font?: string | null;
         captions_enabled?: number;
         music_track_id?: string | null;
         is_free_watermarked?: number;
@@ -1541,6 +1924,8 @@ export async function renderProjectAssetsInline(params: {
   const aspectRatio: AspectRatio = project.aspect_ratio === '16:9' ? '16:9' : '9:16';
   const { width, height } = getRenderDimensions(aspectRatio);
   const captionPreset = (project.caption_preset || 'bold_pop') as CaptionPreset;
+  const captionFont = project.caption_font ?? null;
+  const languageCode = project.reel_language ?? null;
   const captionsEnabled =
     project.captions_enabled === undefined ? true : Boolean(project.captions_enabled);
   const isWatermarked = Boolean(project.is_free_watermarked);
@@ -1601,6 +1986,8 @@ export async function renderProjectAssetsInline(params: {
         height,
         aspectRatio,
         captionPreset: getEffectiveCaptionPreset(scene, { caption_preset: captionPreset }),
+        captionFont,
+        languageCode,
         captionsEnabled,
         isWatermarked,
       });
@@ -1991,6 +2378,8 @@ export async function stitchNarratedVideoProjectLocal(params: {
   targetTotalSec: number;
   captionsEnabled: boolean;
   captionPreset: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
   isWatermarked: boolean;
 }): Promise<{ finalPath: string; thumbnailPath: string | null; actualDurationSec: number }> {
   const {
@@ -2003,6 +2392,8 @@ export async function stitchNarratedVideoProjectLocal(params: {
     targetTotalSec,
     captionsEnabled,
     captionPreset,
+    captionFont,
+    languageCode,
     isWatermarked,
   } = params;
   if (clips.length === 0) {
@@ -2182,6 +2573,8 @@ export async function stitchNarratedVideoProjectLocal(params: {
       height,
       aspectRatio,
       preset: captionPreset,
+      captionFont,
+      languageCode,
       segments: timelineScenes,
     });
     if (assContent.includes('Dialogue:')) {
@@ -2219,7 +2612,7 @@ export async function stitchNarratedVideoProjectLocal(params: {
   vFilters.push(`[0:v]trim=0:${finalDurSec.toFixed(3)},setpts=PTS-STARTPTS[${vLabel}]`);
 
   if (hasAssCaptions) {
-    vFilters.push(`[${vLabel}]ass=${assFilename}[vcap]`);
+    vFilters.push(`[${vLabel}]${buildAssFilterExpr(assFilename)}[vcap]`);
     vLabel = 'vcap';
   }
 
@@ -2406,6 +2799,8 @@ export async function renderUnifiedVideoProjectLocal(params: {
   narration: boolean;
   captionsEnabled: boolean;
   captionPreset: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
   sfxEnabled?: boolean;
   sfxMixDb?: number;
   isWatermarked: boolean;
@@ -2421,6 +2816,8 @@ export async function renderUnifiedVideoProjectLocal(params: {
     narration,
     captionsEnabled,
     captionPreset,
+    captionFont,
+    languageCode,
     sfxEnabled = false,
     sfxMixDb = -18,
     isWatermarked,
@@ -2803,6 +3200,8 @@ export async function renderUnifiedVideoProjectLocal(params: {
       height,
       aspectRatio,
       preset: captionPreset,
+      captionFont,
+      languageCode,
       segments: timelineScenes,
     });
     if (assContent.includes('Dialogue:')) {
@@ -2859,7 +3258,7 @@ export async function renderUnifiedVideoProjectLocal(params: {
   vFilters.push(`[0:v]trim=0:${finalDurSec.toFixed(3)},setpts=PTS-STARTPTS[${vLabel}]`);
 
   if (hasAssCaptions) {
-    vFilters.push(`[${vLabel}]ass=${assFilename}[vcap]`);
+    vFilters.push(`[${vLabel}]${buildAssFilterExpr(assFilename)}[vcap]`);
     vLabel = 'vcap';
   }
   if (isWatermarked) {
@@ -3067,6 +3466,8 @@ export async function stitchFullModeVideoClips(params: {
   narration?: boolean;
   captionsEnabled?: boolean;
   captionPreset?: CaptionPreset;
+  captionFont?: string | null;
+  languageCode?: string | null;
   sfxEnabled?: boolean;
   sfxMixDb?: number;
   sceneAudioTracks?: NarratedVideoSceneTrack[];
@@ -3110,6 +3511,8 @@ export async function stitchFullModeVideoClips(params: {
     narration = false,
     captionsEnabled = true,
     captionPreset = 'bold_pop',
+    captionFont = null,
+    languageCode = null,
     sfxEnabled = false,
     sfxMixDb = -18,
     sceneAudioTracks = [],
@@ -3208,6 +3611,8 @@ export async function stitchFullModeVideoClips(params: {
         narration,
         captionsEnabled,
         captionPreset,
+        captionFont,
+        languageCode,
         sfxEnabled,
         sfxMixDb,
         isWatermarked,
@@ -3242,6 +3647,8 @@ export async function stitchFullModeVideoClips(params: {
         targetTotalSec,
         captionsEnabled,
         captionPreset,
+        captionFont,
+        languageCode,
         isWatermarked,
       });
       finalPath = narratedRes.finalPath;

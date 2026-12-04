@@ -431,7 +431,38 @@ export const CAPTION_PRESET_OPTIONS: CaptionPresetOption[] = [
   { id: 'karaoke', labelKey: 'wizard.captionKaraoke' },
   { id: 'cinematic', labelKey: 'wizard.captionCinematic' },
   { id: 'neon_box', labelKey: 'wizard.captionNeonBox' },
+  { id: 'word_pop', labelKey: 'wizard.captionWordPop' },
+  { id: 'word_highlight', labelKey: 'wizard.captionWordHighlight' },
+  { id: 'karaoke_fill', labelKey: 'wizard.captionKaraokeFill' },
+  { id: 'viral_stroke', labelKey: 'wizard.captionViralStroke' },
+  { id: 'typewriter', labelKey: 'wizard.captionTypewriter' },
+  { id: 'word_bubble', labelKey: 'wizard.captionWordBubble' },
+  { id: 'glow_word', labelKey: 'wizard.captionGlowWord' },
+  { id: 'stacked_active', labelKey: 'wizard.captionStackedActive' },
 ];
+
+export {
+  CAPTION_FONTS,
+  CAPTION_FONT_OPTIONS,
+  DEFAULT_CAPTION_FONT,
+  getCaptionFontOption,
+  normalizeCaptionFont,
+  resolveCaptionFontForScript,
+  type CaptionFont,
+  type CaptionFontOption,
+  type ScriptFontResolution,
+} from './captionFonts.ts';
+
+export const PER_WORD_CAPTION_PRESETS = new Set<CaptionPreset>([
+  'word_pop',
+  'word_highlight',
+  'karaoke_fill',
+  'viral_stroke',
+  'typewriter',
+  'word_bubble',
+  'glow_word',
+  'stacked_active',
+]);
 
 export function getEffectiveCaptionPreset(
   scene: { caption_preset?: CaptionPreset | null } | null | undefined,
@@ -459,6 +490,14 @@ export function cleanCaptionWords(narrationText: string): string[] {
 
 export function getCaptionMaxWords(preset: CaptionPreset, aspectRatio: AspectRatio): number {
   const isLandscape = aspectRatio === '16:9';
+  if (preset === 'word_pop') return 1;
+  if (preset === 'word_highlight') return 4;
+  if (preset === 'viral_stroke') return isLandscape ? 4 : 3;
+  if (preset === 'word_bubble') return isLandscape ? 4 : 3;
+  if (preset === 'glow_word') return isLandscape ? 5 : 3;
+  if (preset === 'typewriter') return isLandscape ? 7 : 5;
+  if (preset === 'stacked_active') return isLandscape ? 8 : 6;
+  if (preset === 'karaoke_fill') return isLandscape ? 6 : 4;
   if (isLandscape) {
     if (preset === 'cinematic') return 8;
     if (preset === 'minimal') return 7;
@@ -524,6 +563,7 @@ export interface TimedCaptionEvent {
 /**
  * Computes exact voice-timed caption cue slices for a scene so server ASS captions
  * advance word-by-word across spoken audio and hold cleanly across trailing pauses.
+ * Per-word presets use real wordTimings when present and even timing otherwise.
  */
 export function buildTimedCaptionEvents(params: {
   narrationText: string;
@@ -590,7 +630,10 @@ export function buildTimedCaptionEvents(params: {
   const pauseSec = Math.max(0, Math.min(totalSec * 0.35, params.pauseAfterMs / 1000));
   const speechSec = Math.max(0.4, totalSec - pauseSec);
 
-  const weights = words.map((w) => Math.max(2, w.length + 1));
+  const isPerWordPreset = PER_WORD_CAPTION_PRESETS.has(params.preset);
+  const weights = isPerWordPreset
+    ? words.map(() => 1)
+    : words.map((w) => Math.max(2, w.length + 1));
   const weightSum = weights.reduce((a, b) => a + b, 0);
 
   const events: TimedCaptionEvent[] = [];
