@@ -735,6 +735,35 @@ export function initDatabase() {
       updated_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS wizard_drafts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      step INTEGER NOT NULL DEFAULT 1,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS creation_drafts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('reel', 'video', 'avatar', 'ugc')),
+      step INTEGER NOT NULL DEFAULT 1,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      title TEXT NOT NULL DEFAULT 'Untitled reel',
+      thumbnail_url TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'converted')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_creation_drafts_user_status_updated
+      ON creation_drafts (user_id, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_creation_drafts_status_updated
+      ON creation_drafts (status, updated_at);
   `);
 
   // Safe column migration for existing SQLite databases
@@ -1513,6 +1542,7 @@ export function initDatabase() {
   for (const [key, defaultVal] of VIDEO_APP_SETTING_DEFAULTS) {
     insertSettingIgnore.run(key, defaultVal);
   }
+  insertSettingIgnore.run('draft_retention_days', '90');
   migrateUgcDefaultOn(db);
 }
 
@@ -4736,6 +4766,50 @@ export function listCustomNicheSuggestions(
   }>;
 }
 
+export function ensureCreationDraftsTables(targetDb: Database.Database = db): void {
+  targetDb.exec(`
+    CREATE TABLE IF NOT EXISTS wizard_drafts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      step INTEGER NOT NULL DEFAULT 1,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
 
+    CREATE TABLE IF NOT EXISTS creation_drafts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('reel', 'video', 'avatar', 'ugc')),
+      step INTEGER NOT NULL DEFAULT 1,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      title TEXT NOT NULL DEFAULT 'Untitled reel',
+      thumbnail_url TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'converted')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
 
+    CREATE INDEX IF NOT EXISTS idx_creation_drafts_user_status_updated
+      ON creation_drafts (user_id, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_creation_drafts_status_updated
+      ON creation_drafts (status, updated_at);
+  `);
+}
 
+export function getDraftRetentionDays(targetDb: Database.Database = db): number {
+  try {
+    const row = targetDb
+      .prepare("SELECT value FROM app_settings WHERE key = 'draft_retention_days'")
+      .get() as { value: string } | undefined;
+    const parsed = Number(row?.value ?? '90');
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 3650) {
+      return Math.round(parsed);
+    }
+  } catch {
+    // app_settings may not exist in isolated test DBs
+  }
+  return 90;
+}

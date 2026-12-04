@@ -38,6 +38,7 @@ export interface ParsedRoute {
   route: AppRoute;
   adminTab: AdminTab | null;
   projectId: string | null;
+  draftId: string | null;
   step: number | null;
   returnTo: string | null;
 }
@@ -49,40 +50,41 @@ export function parseLocationToRoute(
   const params = new URLSearchParams(search);
   const returnTo = params.get('returnTo');
   const queryId = params.get('id');
+  const draftId = params.get('draft')?.trim() || null;
   const rawStep = params.get('step');
   const step = rawStep ? Math.max(1, Math.min(5, Number(rawStep) || 1)) : null;
 
   const clean = pathname.replace(/\/+$/, '') || '/';
 
   if (clean === '/' || clean === '/home') {
-    return { route: 'home', adminTab: null, projectId: null, step: null, returnTo };
+    return { route: 'home', adminTab: null, projectId: null, draftId: null, step: null, returnTo };
   }
   if (clean === '/library') {
-    return { route: 'library', adminTab: null, projectId: null, step: null, returnTo };
+    return { route: 'library', adminTab: null, projectId: null, draftId: null, step: null, returnTo };
   }
   if (clean === '/create') {
-    return { route: 'create', adminTab: null, projectId: null, step, returnTo };
+    return { route: 'create', adminTab: null, projectId: null, draftId, step, returnTo };
   }
   if (clean === '/video' || clean === '/videos') {
-    return { route: 'video', adminTab: null, projectId: null, step: null, returnTo };
+    return { route: 'video', adminTab: null, projectId: null, draftId, step: null, returnTo };
   }
   if (clean === '/avatar' || clean === '/talking-avatar') {
-    return { route: 'avatar', adminTab: null, projectId: null, step: null, returnTo };
+    return { route: 'avatar', adminTab: null, projectId: null, draftId, step: null, returnTo };
   }
   if (clean === '/ugc' || clean === '/ugc-ads') {
-    return { route: 'ugc', adminTab: null, projectId: queryId || null, step: null, returnTo };
+    return { route: 'ugc', adminTab: null, projectId: queryId || null, draftId, step: null, returnTo };
   }
   if (clean === '/credits' || clean === '/billing') {
-    return { route: 'credits', adminTab: null, projectId: null, step: null, returnTo };
+    return { route: 'credits', adminTab: null, projectId: null, draftId: null, step: null, returnTo };
   }
   if (clean === '/settings') {
-    return { route: 'settings', adminTab: null, projectId: null, step: null, returnTo };
+    return { route: 'settings', adminTab: null, projectId: null, draftId: null, step: null, returnTo };
   }
   if (clean === '/help') {
-    return { route: 'help', adminTab: null, projectId: null, step: null, returnTo };
+    return { route: 'help', adminTab: null, projectId: null, draftId: null, step: null, returnTo };
   }
   if (clean === '/admin') {
-    return { route: 'admin', adminTab: 'overview', projectId: null, step: null, returnTo };
+    return { route: 'admin', adminTab: 'overview', projectId: null, draftId: null, step: null, returnTo };
   }
   if (clean.startsWith('/admin/')) {
     const rawSegment = clean.slice('/admin/'.length).split('/')[0] ?? '';
@@ -96,6 +98,7 @@ export function parseLocationToRoute(
       route: 'admin',
       adminTab: isAdminTab(decoded) ? decoded : 'overview',
       projectId: null,
+      draftId: null,
       step: null,
       returnTo,
     };
@@ -103,26 +106,48 @@ export function parseLocationToRoute(
 
   const ugcMatch = clean.match(/^\/ugc\/([^/]+)$/);
   if (ugcMatch) {
-    return { route: 'ugc', adminTab: null, projectId: decodeURIComponent(ugcMatch[1]), step: null, returnTo };
+    return {
+      route: 'ugc',
+      adminTab: null,
+      projectId: decodeURIComponent(ugcMatch[1]),
+      draftId,
+      step: null,
+      returnTo,
+    };
   }
 
   const progressMatch = clean.match(/^\/projects\/([^/]+)\/progress$/);
   if (progressMatch) {
-    return { route: 'progress', adminTab: null, projectId: decodeURIComponent(progressMatch[1]), step: null, returnTo };
+    return {
+      route: 'progress',
+      adminTab: null,
+      projectId: decodeURIComponent(progressMatch[1]),
+      draftId: null,
+      step: null,
+      returnTo,
+    };
   }
 
   const studioMatch = clean.match(/^\/projects\/([^/]+)$/);
   if (studioMatch) {
-    return { route: 'studio', adminTab: null, projectId: decodeURIComponent(studioMatch[1]), step: null, returnTo };
+    return {
+      route: 'studio',
+      adminTab: null,
+      projectId: decodeURIComponent(studioMatch[1]),
+      draftId: null,
+      step: null,
+      returnTo,
+    };
   }
 
-  return { route: 'home', adminTab: null, projectId: null, step: null, returnTo };
+  return { route: 'home', adminTab: null, projectId: null, draftId: null, step: null, returnTo };
 }
 
 export function buildUrlForRoute(input: {
   route: AppRoute;
   adminTab?: AdminTab | null;
   projectId?: string | null;
+  draftId?: string | null;
   step?: number | null;
   returnTo?: string | null;
 }): string {
@@ -169,6 +194,15 @@ export function buildUrlForRoute(input: {
   }
 
   const params = new URLSearchParams();
+  if (
+    input.draftId &&
+    (input.route === 'create' ||
+      input.route === 'video' ||
+      input.route === 'avatar' ||
+      input.route === 'ugc')
+  ) {
+    params.set('draft', input.draftId);
+  }
   if (input.route === 'create' && input.step && input.step >= 1 && input.step <= 5) {
     params.set('step', String(input.step));
   }
@@ -187,6 +221,7 @@ export function syncBrowserUrl(
     route: AppRoute;
     adminTab?: AdminTab | null;
     projectId?: string | null;
+    draftId?: string | null;
     step?: number | null;
     returnTo?: string | null;
   },

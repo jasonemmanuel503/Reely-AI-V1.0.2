@@ -1027,6 +1027,23 @@ export interface WizardDraft {
   updated_at: string;
 }
 
+export type DraftKind = 'reel' | 'video' | 'avatar' | 'ugc';
+
+export type DraftStatus = 'active' | 'converted';
+
+export interface CreationDraft<TPayload = Record<string, any>> {
+  id: string;
+  user_id: string;
+  kind: DraftKind;
+  step: number;
+  payload: TPayload;
+  title: string;
+  thumbnail_url: string | null;
+  status: DraftStatus;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface UploadItem {
   id: string;
   user_id: string;

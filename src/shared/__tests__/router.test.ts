@@ -14,6 +14,7 @@ test('admin routes parse /admin, /admin/:tab, and fall back to overview on unkno
     route: 'admin',
     adminTab: 'overview',
     projectId: null,
+    draftId: null,
     step: null,
     returnTo: null,
   });
@@ -22,6 +23,7 @@ test('admin routes parse /admin, /admin/:tab, and fall back to overview on unkno
     route: 'admin',
     adminTab: 'overview',
     projectId: null,
+    draftId: null,
     step: null,
     returnTo: null,
   });
@@ -41,6 +43,7 @@ test('admin routes parse /admin, /admin/:tab, and fall back to overview on unkno
     route: 'admin',
     adminTab: 'overview',
     projectId: null,
+    draftId: null,
     step: null,
     returnTo: null,
   });
@@ -53,6 +56,15 @@ test('non-admin routes return adminTab: null and preserve existing route pattern
   assert.equal(parseLocationToRoute('/', '').adminTab, null);
   assert.equal(parseLocationToRoute('/create', '?step=3').step, 3);
   assert.equal(parseLocationToRoute('/create', '?step=3').adminTab, null);
+  assert.equal(parseLocationToRoute('/create', '?draft=d_1&step=3').draftId, 'd_1');
+  assert.equal(parseLocationToRoute('/video', '?draft=d_v1').draftId, 'd_v1');
+  assert.equal(parseLocationToRoute('/avatar', '?draft=d_a1').draftId, 'd_a1');
+  assert.equal(parseLocationToRoute('/ugc', '?draft=d_u1').draftId, 'd_u1');
+  assert.equal(
+    buildUrlForRoute({ route: 'create', draftId: 'd_1', step: 3 }),
+    '/create?draft=d_1&step=3',
+  );
+  assert.equal(buildUrlForRoute({ route: 'video', draftId: 'd_v1' }), '/video?draft=d_v1');
   assert.equal(parseLocationToRoute('/ugc/ad_123', '').projectId, 'ad_123');
   assert.equal(parseLocationToRoute('/projects/proj_1/progress', '').route, 'progress');
   assert.equal(parseLocationToRoute('/projects/proj_1', '').route, 'studio');

@@ -18,7 +18,15 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
+import {
+  clearLocalPrompt,
+  loadLocalDraftSnapshot,
+  loadLocalPrompt,
+  placeCaretAtEnd,
+  useDraftAutosave,
+} from '../lib/draftPersistence.ts';
 import { t } from '../lib/i18n.ts';
+import { reconcileDraftCandidate } from '../shared/drafts.ts';
 import {
   DEFAULT_CAPTION_FONT,
   normalizeCaptionFont,
@@ -74,6 +82,7 @@ import type {
   ClassifyNicheResponse,
   ClassifyNicheSuggestion,
   CreditBalance,
+  CreationDraft,
   CustomNicheSpec,
   Language,
   LengthTier,
@@ -171,6 +180,12 @@ export const CreateWizard: React.FC<{
   initialNicheId?: string;
   initialStep?: number;
   initialState?: Partial<WizardStatePayload> | null;
+  userId?: string;
+  draftId?: string | null;
+  draftUpdatedAt?: string | null;
+  onDraftIdAssigned?: (draftId: string) => void;
+  onDraftSaved?: (draft: CreationDraft) => void;
+  onDraftConverted?: (draftId: string) => void;
   returnBanner?: BillingReturnOutcome | null;
   onDismissReturnBanner?: () => void;
   onStepChange?: (step: number) => void;
@@ -197,6 +212,12 @@ export const CreateWizard: React.FC<{
   initialNicheId,
   initialStep = 1,
   initialState = null,
+  userId = '',
+  draftId = null,
+  draftUpdatedAt = null,
+  onDraftIdAssigned,
+  onDraftSaved,
+  onDraftConverted,
   returnBanner = null,
   onDismissReturnBanner,
   onStepChange,
@@ -209,6 +230,62 @@ export const CreateWizard: React.FC<{
   onCharacterDeleted,
   onMusicUploaded,
 }) => {
+  const reconciledSeed = useMemo(() => {
+    const localDraft = userId ? loadLocalDraftSnapshot(userId, 'reel', draftId) : null;
+    const serverCandidate = initialState
+      ? {
+          id: draftId || 'server',
+          kind: 'reel' as const,
+          step: initialStep || 1,
+          payload: initialState as Record<string, unknown>,
+          updated_at: draftUpdatedAt || new Date(0).toISOString(),
+        }
+      : null;
+    const localCandidate = localDraft
+      ? {
+          id: localDraft.id,
+          kind: 'reel' as const,
+          step: localDraft.step,
+          payload: localDraft.payload,
+          updated_at: localDraft.updated_at,
+        }
+      : null;
+    // Only merge local draft if either no explicit initialState was supplied or the local draft matches this draftId (or newest)
+    const shouldCompareLocal =
+      !initialState || !draftId || !localDraft || localDraft.id === draftId;
+    const rec = shouldCompareLocal
+      ? reconcileDraftCandidate(localCandidate, serverCandidate)
+      : { chosen: serverCandidate, source: 'server' as const, localIsNewer: false };
+
+    const mergedState = (rec.chosen?.payload ?? initialState ?? {}) as Partial<WizardStatePayload>;
+    const mergedStep = rec.chosen?.step ?? initialStep ?? 1;
+    const resolvedDraftId = draftId ?? (rec.source === 'local' && localDraft ? localDraft.id : null);
+    const localTopic = userId ? loadLocalPrompt(userId, 'reel', 'topic') : null;
+    const localTranscript = userId ? loadLocalPrompt(userId, 'reel', 'transcript') : null;
+    const baseUpdatedTs = rec.chosen?.updated_at ? Date.parse(rec.chosen.updated_at) : 0;
+    const topicText =
+      localTopic &&
+      (!localTopic.draftId || !resolvedDraftId || localTopic.draftId === resolvedDraftId) &&
+      Date.parse(localTopic.updated_at) > baseUpdatedTs
+        ? localTopic.text
+        : (mergedState.topic ?? '');
+    const transcriptText =
+      localTranscript &&
+      (!localTranscript.draftId || !resolvedDraftId || localTranscript.draftId === resolvedDraftId) &&
+      Date.parse(localTranscript.updated_at) > baseUpdatedTs
+        ? localTranscript.text
+        : (mergedState.narrationTranscript ?? '');
+    return {
+      state: mergedState,
+      step: mergedStep,
+      draftId: resolvedDraftId,
+      topicText,
+      transcriptText,
+    };
+    // Intentionally compute once on mount per wizard key
+  }, []);
+
+  const effectiveInitialState = reconciledSeed.state;
   const onlyFreeCredits =
     balance.plan_credits === 0 && balance.topup_credits === 0 && balance.free_credits > 0;
   const maxDurationSeconds = maxDurationMinutesToSeconds(
@@ -216,17 +293,17 @@ export const CreateWizard: React.FC<{
   );
   const maxDurationMinutes = Math.round(maxDurationSeconds / 60);
 
-  const [step, setStep] = useState<number>(() => Math.max(1, Math.min(5, initialStep || 1)));
+  const [step, setStep] = useState<number>(() => Math.max(1, Math.min(5, reconciledSeed.step || 1)));
 
-  const seedNicheId = initialState?.nicheId || initialNicheId || '';
+  const seedNicheId = effectiveInitialState?.nicheId || initialNicheId || '';
   const seedNiche = seedNicheId ? catalog.niches.find((n) => n.id === seedNicheId) ?? null : null;
   const seedCustomNiche =
-    !seedNiche && initialState?.customNiche?.name ? initialState.customNiche : null;
+    !seedNiche && effectiveInitialState?.customNiche?.name ? effectiveInitialState.customNiche : null;
   const [nicheId, setNicheId] = useState(seedNiche?.id ?? '');
   const [customNiche, setCustomNiche] = useState<CustomNicheSpec | null>(seedCustomNiche);
   const activeNiche = catalog.niches.find((n) => n.id === nicheId) ?? null;
   const [subNicheId, setSubNicheId] = useState(
-    initialState?.subNicheId || seedNiche?.sub_niches?.[0]?.id || ''
+    effectiveInitialState?.subNicheId || seedNiche?.sub_niches?.[0]?.id || ''
   );
 
   const activeSubNiche =
@@ -234,33 +311,33 @@ export const CreateWizard: React.FC<{
   const recipe = activeSubNiche?.recipe;
 
   const [inferredNicheId, setInferredNicheId] = useState<string | null>(
-    initialState?.nicheMatch?.niche_id ?? null
+    effectiveInitialState?.nicheMatch?.niche_id ?? null
   );
   const [nicheMatch, setNicheMatch] = useState<ClassifyNicheMatch | null>(
-    initialState?.nicheMatch ?? null
+    effectiveInitialState?.nicheMatch ?? null
   );
   const [nicheSuggestion, setNicheSuggestion] = useState<ClassifyNicheSuggestion | null>(
-    initialState?.nicheSuggestion ?? null
+    effectiveInitialState?.nicheSuggestion ?? null
   );
   const [nicheDecision, setNicheDecision] = useState<
     'pending' | 'accepted_match' | 'accepted_custom' | 'declined' | null
-  >(initialState?.nicheDecision ?? null);
+  >(effectiveInitialState?.nicheDecision ?? null);
   const [declinedSuggestionName, setDeclinedSuggestionName] = useState<string | null>(
-    initialState?.declinedSuggestionName ?? null
+    effectiveInitialState?.declinedSuggestionName ?? null
   );
   const [lastClassifiedIdea, setLastClassifiedIdea] = useState<string | null>(
-    initialState?.lastClassifiedIdea ?? null
+    effectiveInitialState?.lastClassifiedIdea ?? null
   );
   const [classifyingNiche, setClassifyingNiche] = useState(false);
   const [disabledTapHint, setDisabledTapHint] = useState<string | null>(null);
 
-  const [topic, setTopic] = useState(initialState?.topic ?? '');
+  const [topic, setTopic] = useState(reconciledSeed.topicText);
   const [language, setLanguage] = useState(
-    initialState?.reelLanguage || defaultLanguage || 'en'
+    effectiveInitialState?.reelLanguage || defaultLanguage || 'en'
   );
   const prevDefaultLanguageRef = useRef(defaultLanguage);
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(
-    initialState?.aspect_ratio ?? '9:16'
+    effectiveInitialState?.aspect_ratio ?? '9:16'
   );
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const submitRequestIdRef = useRef<string>(
@@ -269,7 +346,7 @@ export const CreateWizard: React.FC<{
       : `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
   );
   const [rightsConfirmed, setRightsConfirmed] = useState<boolean>(() =>
-    Boolean(initialState?.reference_attachments && initialState.reference_attachments.length > 0)
+    Boolean(effectiveInitialState?.reference_attachments && effectiveInitialState.reference_attachments.length > 0)
   );
   const [trainingConsent, setTrainingConsent] = useState<boolean>(false);
   const [attachErrorText, setAttachErrorText] = useState<string | null>(null);
@@ -278,22 +355,22 @@ export const CreateWizard: React.FC<{
   const attachmentsRef = useRef<PromptAttachment[]>(attachments);
   attachmentsRef.current = attachments;
 
-  const [styleId, setStyleId] = useState(initialState?.styleId || catalog.styles[0]?.id || '');
+  const [styleId, setStyleId] = useState(effectiveInitialState?.styleId || catalog.styles[0]?.id || '');
   const [characterIds, setCharacterIds] = useState<string[]>(() => {
-    if (Array.isArray(initialState?.characterIds) && initialState.characterIds.length > 0) {
-      return initialState.characterIds.slice(0, MAX_PROJECT_CHARACTERS);
+    if (Array.isArray(effectiveInitialState?.characterIds) && effectiveInitialState.characterIds.length > 0) {
+      return effectiveInitialState.characterIds.slice(0, MAX_PROJECT_CHARACTERS);
     }
-    if (initialState?.characterId) {
-      return [initialState.characterId];
+    if (effectiveInitialState?.characterId) {
+      return [effectiveInitialState.characterId];
     }
-    if ((recipe?.character_required || initialState?.talkingCharacterEnabled) && catalog.characters[0]) {
+    if ((recipe?.character_required || effectiveInitialState?.talkingCharacterEnabled) && catalog.characters[0]) {
       return [catalog.characters[0].id];
     }
     return [];
   });
   const [characterMode, setCharacterMode] = useState<CharacterConsistencyMode>(() => {
-    if (initialState?.characterMode) return initialState.characterMode;
-    if (initialState?.useCharacter || initialState?.talkingCharacterEnabled) return 'key_scenes';
+    if (effectiveInitialState?.characterMode) return effectiveInitialState.characterMode;
+    if (effectiveInitialState?.useCharacter || effectiveInitialState?.talkingCharacterEnabled) return 'key_scenes';
     if (recipe?.character_required) return 'every_scene';
     return 'off';
   });
@@ -314,16 +391,16 @@ export const CreateWizard: React.FC<{
   );
   const lipSyncMaxClipSec = catalog.lipsync?.max_clip_seconds ?? DEFAULT_LIPSYNC_MAX_CLIP_SECONDS;
   const [talkingCharacterEnabled, setTalkingCharacterEnabled] = useState<boolean>(() =>
-    Boolean(initialState?.talkingCharacterEnabled)
+    Boolean(effectiveInitialState?.talkingCharacterEnabled)
   );
   const [lipsyncModel, setLipsyncModel] = useState<LipSyncModelId>(() =>
     normalizeLipSyncModelId(
-      initialState?.lipsyncModel,
+      effectiveInitialState?.lipsyncModel,
       catalog.lipsync?.default_model_id ?? DEFAULT_LIPSYNC_MODEL_ID
     )
   );
   const [lipsyncConsentConfirmed, setLipsyncConsentConfirmed] = useState<boolean>(() =>
-    Boolean(initialState?.lipsyncConsentConfirmed)
+    Boolean(effectiveInitialState?.lipsyncConsentConfirmed)
   );
 
   // Character builder form
@@ -347,10 +424,10 @@ export const CreateWizard: React.FC<{
 
   const [voiceId, setVoiceId] = useState<string>(() => {
     const preferred =
-      !onlyFreeCredits && initialState?.pendingVoiceId
-        ? initialState.pendingVoiceId
-        : initialState?.voiceId;
-    return pickDefaultVoiceId(catalog.voices, initialState?.reelLanguage || defaultLanguage || 'en', onlyFreeCredits, preferred);
+      !onlyFreeCredits && effectiveInitialState?.pendingVoiceId
+        ? effectiveInitialState.pendingVoiceId
+        : effectiveInitialState?.voiceId;
+    return pickDefaultVoiceId(catalog.voices, effectiveInitialState?.reelLanguage || defaultLanguage || 'en', onlyFreeCredits, preferred);
   });
 
   const addons = catalog.addons;
@@ -364,19 +441,19 @@ export const CreateWizard: React.FC<{
   const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>(() =>
     !onlyFreeCredits &&
     Boolean(catalog.addons?.premium_voice_enabled) &&
-    initialState?.voiceProvider === 'eleven_v3'
+    effectiveInitialState?.voiceProvider === 'eleven_v3'
       ? 'eleven_v3'
       : 'gemini'
   );
   const [premiumVoiceId, setPremiumVoiceId] = useState<string | null>(() =>
     !onlyFreeCredits &&
     Boolean(catalog.addons?.premium_voice_enabled) &&
-    initialState?.premiumVoiceId
-      ? initialState.premiumVoiceId
+    effectiveInitialState?.premiumVoiceId
+      ? effectiveInitialState.premiumVoiceId
       : null
   );
   const [sfxEnabled, setSfxEnabled] = useState<boolean>(() =>
-    !onlyFreeCredits && Boolean(catalog.addons?.sfx_enabled) && Boolean(initialState?.sfxEnabled)
+    !onlyFreeCredits && Boolean(catalog.addons?.sfx_enabled) && Boolean(effectiveInitialState?.sfxEnabled)
   );
 
   useEffect(() => {
@@ -392,39 +469,39 @@ export const CreateWizard: React.FC<{
     }
   }, [defaultLanguage, catalog.voices, catalog.languages, onlyFreeCredits]);
   const [voiceSpeed, setVoiceSpeed] = useState<number>(() => {
-    const raw = initialState?.voiceSpeed ?? 1.0;
+    const raw = effectiveInitialState?.voiceSpeed ?? 1.0;
     return Math.max(0.85, Math.min(1.15, raw));
   });
 
   // Narration source: AI voice, custom recording, or no voice
   const [narrationSource, setNarrationSource] = useState<NarrationSource>(() =>
-    initialState?.narrationSource === 'custom'
+    effectiveInitialState?.narrationSource === 'custom'
       ? 'custom'
-      : initialState?.narrationSource === 'none'
+      : effectiveInitialState?.narrationSource === 'none'
         ? 'none'
         : 'ai'
   );
   const [customVoiceUploadId, setCustomVoiceUploadId] = useState<string | null>(
-    initialState?.customVoiceUploadId ?? null
+    effectiveInitialState?.customVoiceUploadId ?? null
   );
   const [customVoiceFilename, setCustomVoiceFilename] = useState<string>('');
   const [customVoiceRightsChecked, setCustomVoiceRightsChecked] = useState<boolean>(() =>
-    Boolean(initialState?.customVoiceUploadId)
+    Boolean(effectiveInitialState?.customVoiceUploadId)
   );
   const [customVoiceUploading, setCustomVoiceUploading] = useState(false);
   const [customVoiceProgress, setCustomVoiceProgress] = useState(0);
   const [customVoiceError, setCustomVoiceError] = useState<string | null>(null);
   const [narrationIngest, setNarrationIngest] = useState<NarrationIngestItem | null>(null);
   const [narrationTranscript, setNarrationTranscript] = useState<string>(
-    initialState?.narrationTranscript ?? ''
+    reconciledSeed.transcriptText
   );
-  const transcriptTouchedRef = useRef<boolean>(Boolean(initialState?.narrationTranscript));
+  const transcriptTouchedRef = useRef<boolean>(Boolean(reconciledSeed.transcriptText));
   const customVoiceInputRef = useRef<HTMLInputElement | null>(null);
   const customVoiceXhrRef = useRef<XMLHttpRequest | null>(null);
 
   const [musicId, setMusicId] = useState<string | null>(() => {
-    if (initialState && 'musicTrackId' in initialState) {
-      return initialState.musicTrackId ?? null;
+    if (effectiveInitialState && 'musicTrackId' in effectiveInitialState) {
+      return effectiveInitialState.musicTrackId ?? null;
     }
     return catalog.musicTracks[0]?.id ?? null;
   });
@@ -432,41 +509,41 @@ export const CreateWizard: React.FC<{
   const [musicRightsChecked, setMusicRightsChecked] = useState(false);
 
   const [captionPreset, setCaptionPreset] = useState<CaptionPreset>(
-    initialState?.captionPreset ?? recipe?.caption_style ?? 'bold_pop'
+    effectiveInitialState?.captionPreset ?? recipe?.caption_style ?? 'bold_pop'
   );
   const [captionTouched, setCaptionTouched] = useState<boolean>(() =>
-    Boolean(initialState?.captionTouched)
+    Boolean(effectiveInitialState?.captionTouched)
   );
   const [captionFont, setCaptionFont] = useState<string>(() => {
-    if (initialState?.captionFont) {
-      return normalizeCaptionFont(initialState.captionFont);
+    if (effectiveInitialState?.captionFont) {
+      return normalizeCaptionFont(effectiveInitialState.captionFont);
     }
-    const initLang = initialState?.reelLanguage || defaultLanguage || 'en';
+    const initLang = effectiveInitialState?.reelLanguage || defaultLanguage || 'en';
     const langFont = catalog.languages.find((l) => l.code === initLang)?.caption_font;
     return normalizeCaptionFont(langFont ?? DEFAULT_CAPTION_FONT);
   });
   const [captionFontTouched, setCaptionFontTouched] = useState<boolean>(() =>
-    Boolean(initialState?.captionFontTouched)
+    Boolean(effectiveInitialState?.captionFontTouched)
   );
   const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() => {
-    if (initialState?.captionsEnabled !== undefined) {
-      return Boolean(initialState.captionsEnabled);
+    if (effectiveInitialState?.captionsEnabled !== undefined) {
+      return Boolean(effectiveInitialState.captionsEnabled);
     }
-    return initialState?.narrationSource !== 'none';
+    return effectiveInitialState?.narrationSource !== 'none';
   });
   const [captionsTouched, setCaptionsTouched] = useState<boolean>(() =>
-    Boolean(initialState?.captionsTouched)
+    Boolean(effectiveInitialState?.captionsTouched)
   );
   const [visualDensity, setVisualDensity] = useState<VisualDensity>(() =>
-    normalizeVisualDensity(initialState?.visual_density)
+    normalizeVisualDensity(effectiveInitialState?.visual_density)
   );
   const [lengthTier, setLengthTier] = useState<LengthTier>(() => {
     const migratedPending = migrateSavedDraftDurationSeconds(
-      initialState?.pendingLengthTier,
+      effectiveInitialState?.pendingLengthTier,
       maxDurationMinutes,
     );
     const migratedSaved = migrateSavedDraftDurationSeconds(
-      initialState?.lengthTier,
+      effectiveInitialState?.lengthTier,
       maxDurationMinutes,
     );
     const raw =
@@ -486,7 +563,7 @@ export const CreateWizard: React.FC<{
   );
   const [durationValidationMsg, setDurationValidationMsg] = useState<string | null>(null);
   const [durationClampedNotice, setDurationClampedNotice] = useState(false);
-  const [title, setTitle] = useState(initialState?.title ?? '');
+  const [title, setTitle] = useState(effectiveInitialState?.title ?? '');
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsgKey, setErrorMsgKey] = useState<string | null>(null);
@@ -539,7 +616,7 @@ export const CreateWizard: React.FC<{
 
   // Restore ready reference attachments & custom voice ingest when resuming a saved draft
   useEffect(() => {
-    const savedRefs = initialState?.reference_attachments;
+    const savedRefs = effectiveInitialState?.reference_attachments;
     if (!savedRefs || savedRefs.length === 0) return;
     let cancelled = false;
     void apiFetch<UploadItem[]>('/api/uploads')
@@ -547,9 +624,13 @@ export const CreateWizard: React.FC<{
         if (cancelled) return;
         const uploadMap = new Map(uploads.map((u) => [u.id, u]));
         const restored: PromptAttachment[] = [];
+        let missingCount = 0;
         for (const ref of savedRefs) {
           const u = uploadMap.get(ref.upload_id);
-          if (!u || u.status !== 'ready') continue;
+          if (!u || u.status !== 'ready') {
+            missingCount += 1;
+            continue;
+          }
           const cat = getReferenceCategoryForMime(u.mime);
           restored.push({
             id: `restored-${u.id}`,
@@ -569,6 +650,9 @@ export const CreateWizard: React.FC<{
           setAttachments(restored);
           setRightsConfirmed(true);
         }
+        if (missingCount > 0) {
+          setAttachErrorText(t('prompt.missingUploadDropped'));
+        }
       })
       .catch(() => {
         // non-fatal if uploads list unavailable
@@ -576,10 +660,10 @@ export const CreateWizard: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [initialState?.reference_attachments]);
+  }, [effectiveInitialState?.reference_attachments]);
 
   useEffect(() => {
-    const savedVoiceUploadId = initialState?.customVoiceUploadId;
+    const savedVoiceUploadId = effectiveInitialState?.customVoiceUploadId;
     if (!savedVoiceUploadId) return;
     let cancelled = false;
     void apiFetch<{ ingest: NarrationIngestItem }>(`/api/narration/ingest/${encodeURIComponent(savedVoiceUploadId)}`)
@@ -594,7 +678,7 @@ export const CreateWizard: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [initialState?.customVoiceUploadId]);
+  }, [effectiveInitialState?.customVoiceUploadId]);
 
   useEffect(() => {
     if (!customVoiceUploadId || !narrationIngest) return;
@@ -630,12 +714,12 @@ export const CreateWizard: React.FC<{
   // Apply pending upgrade selection automatically if user returned after paying
   useEffect(() => {
     if (!onlyFreeCredits && returnBanner === 'paid') {
-      if (initialState?.pendingVoiceId) {
-        setVoiceId(initialState.pendingVoiceId);
+      if (effectiveInitialState?.pendingVoiceId) {
+        setVoiceId(effectiveInitialState.pendingVoiceId);
       }
-      if (initialState?.pendingLengthTier) {
+      if (effectiveInitialState?.pendingLengthTier) {
         const migrated =
-          migrateSavedDraftDurationSeconds(initialState.pendingLengthTier, maxDurationMinutes) ?? 120;
+          migrateSavedDraftDurationSeconds(effectiveInitialState.pendingLengthTier, maxDurationMinutes) ?? 120;
         const clamped = clampDurationSeconds(migrated, maxDurationMinutes);
         setLengthTier(clamped.durationSeconds);
         setDurationTextInput(formatDurationReadable(clamped.durationSeconds));
@@ -646,8 +730,8 @@ export const CreateWizard: React.FC<{
   }, [
     onlyFreeCredits,
     returnBanner,
-    initialState?.pendingVoiceId,
-    initialState?.pendingLengthTier,
+    effectiveInitialState?.pendingVoiceId,
+    effectiveInitialState?.pendingLengthTier,
     maxDurationMinutes,
   ]);
 
@@ -994,25 +1078,45 @@ export const CreateWizard: React.FC<{
     ]
   );
 
-  // Debounced draft autosave to Supabase via PUT /api/wizard-draft
-  useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      const payload = buildWizardPayload();
-      void apiFetch('/api/wizard-draft', {
-        method: 'PUT',
-        body: JSON.stringify({ step, payload }),
-      })
-        .then(() => setDraftSavedAt(Date.now()))
-        .catch((err) => {
-          console.warn('[wizard-draft] autosave failed:', err);
-        });
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [step, buildWizardPayload]);
+  const currentWizardPayload = useMemo(
+    () => buildWizardPayload(),
+    [buildWizardPayload],
+  );
+  const currentThumbUrl =
+    selectedStyle?.cover_thumb_url ||
+    selectedStyle?.cover_asset_url ||
+    activeNiche?.cover_thumb_url ||
+    null;
+
+  const autosave = useDraftAutosave({
+    userId,
+    kind: 'reel',
+    initialDraftId: reconciledSeed.draftId,
+    initialUpdatedAt: draftUpdatedAt,
+    step,
+    payload: currentWizardPayload as unknown as Record<string, unknown>,
+    title: title.trim() || undefined,
+    thumbnailUrl: currentThumbUrl,
+    promptSlots: [
+      { slot: 'topic', text: topic },
+      { slot: 'transcript', text: narrationTranscript },
+    ],
+    disabled: submitting,
+    onDraftIdAssigned,
+    onDraftSaved: (saved) => {
+      setDraftSavedAt(Date.now());
+      onDraftSaved?.(saved);
+    },
+  });
+
+  const draftSaveStatusLabel =
+    autosave.saveStatus === 'saving'
+      ? t('drafts.statusSaving')
+      : autosave.saveStatus === 'offline'
+        ? t('drafts.statusOffline')
+        : autosave.saveStatus === 'saved' || draftSavedAt || topic.trim().length > 0
+          ? t('prompt.draftSavedHint')
+          : null;
 
   const applyRecipeCharacterDefault = (required: boolean, nextLength?: LengthTier) => {
     const targetLen = nextLength ?? effectiveLength;
@@ -1342,7 +1446,7 @@ export const CreateWizard: React.FC<{
           applyNicheSelection(matchedNiche, resolvedMatch.sub_niche_id);
         } else {
           setCustomNiche(null);
-          if (!initialNicheId && !initialState?.nicheId) {
+          if (!initialNicheId && !effectiveInitialState?.nicheId) {
             setNicheId('');
             setSubNicheId('');
           }
@@ -1366,7 +1470,7 @@ export const CreateWizard: React.FC<{
         ) {
           // Keep active accepted custom niche
         } else {
-          if (!initialNicheId && !initialState?.nicheId && !customNiche) {
+          if (!initialNicheId && !effectiveInitialState?.nicheId && !customNiche) {
             setNicheId('');
             setSubNicheId('');
           }
@@ -1376,7 +1480,7 @@ export const CreateWizard: React.FC<{
         setInferredNicheId(null);
         setNicheMatch(null);
         setNicheSuggestion(null);
-        if (!initialNicheId && !initialState?.nicheId && !customNiche) {
+        if (!initialNicheId && !effectiveInitialState?.nicheId && !customNiche) {
           setNicheId('');
           setSubNicheId('');
         }
@@ -1386,7 +1490,7 @@ export const CreateWizard: React.FC<{
       setInferredNicheId(null);
       setNicheMatch(null);
       setNicheSuggestion(null);
-      if (!initialNicheId && !initialState?.nicheId && !customNiche) {
+      if (!initialNicheId && !effectiveInitialState?.nicheId && !customNiche) {
         setNicheId('');
         setSubNicheId('');
       }
@@ -1738,8 +1842,13 @@ export const CreateWizard: React.FC<{
           visual_density: visualDensity,
           user_supplied_music: selectedMusic?.source === 'user',
           reference_attachments: readyReferenceAttachments,
+          draft_id: autosave.draftId ?? undefined,
         }),
       });
+      autosave.markClearedOrConverted(true);
+      if (autosave.draftId) {
+        onDraftConverted?.(autosave.draftId);
+      }
       onCreated(res.projectId, res.balance);
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
@@ -1983,6 +2092,11 @@ export const CreateWizard: React.FC<{
           onSubmit={() => void handleSubmitPrompt()}
           submitting={classifyingNiche}
           externalErrorKey={null}
+          saveStatusLabel={draftSaveStatusLabel}
+          onClearPrompt={() => {
+            setTopic('');
+            if (userId) clearLocalPrompt(userId, 'reel', 'topic');
+          }}
         />
       )}
 
@@ -3188,16 +3302,35 @@ export const CreateWizard: React.FC<{
           </h1>
 
           <div className="space-y-1.5">
-            <label
-              htmlFor="review-topic-input"
-              className="block text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]"
-            >
-              {isCustomNarration ? t('wizard.reviewIdeaOptionalLabel') : t('wizard.reviewIdeaLabel')}
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="review-topic-input"
+                className="block text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]"
+              >
+                {isCustomNarration ? t('wizard.reviewIdeaOptionalLabel') : t('wizard.reviewIdeaLabel')}
+              </label>
+              {topic.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTopic('');
+                    if (userId) clearLocalPrompt(userId, 'reel', 'topic');
+                  }}
+                  className="text-xs font-semibold text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+                >
+                  {t('prompt.clearPrompt')}
+                </button>
+              )}
+            </div>
             <textarea
               id="review-topic-input"
               rows={isCustomNarration ? 2 : 3}
               value={topic}
+              onFocus={(e) => {
+                if (e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+                  placeCaretAtEnd(e.currentTarget);
+                }
+              }}
               onChange={(e) => {
                 setTopic(e.target.value);
                 if (errorMsgKey) setErrorMsgKey(null);
@@ -3216,13 +3349,28 @@ export const CreateWizard: React.FC<{
                 >
                   {t('wizard.customTranscriptLabel')}
                 </label>
-                <span className="font-mono text-xs tabular-nums text-[#6B6560] dark:text-[#B0A8A2]">
-                  {t('wizard.customTranscriptWords', {
-                    count: narrationTranscript.trim()
-                      ? narrationTranscript.trim().split(/\s+/).length
-                      : 0,
-                  })}
-                </span>
+                <div className="flex items-center gap-3">
+                  {narrationTranscript.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        transcriptTouchedRef.current = true;
+                        setNarrationTranscript('');
+                        if (userId) clearLocalPrompt(userId, 'reel', 'transcript');
+                      }}
+                      className="text-xs font-semibold text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+                    >
+                      {t('prompt.clearPrompt')}
+                    </button>
+                  )}
+                  <span className="font-mono text-xs tabular-nums text-[#6B6560] dark:text-[#B0A8A2]">
+                    {t('wizard.customTranscriptWords', {
+                      count: narrationTranscript.trim()
+                        ? narrationTranscript.trim().split(/\s+/).length
+                        : 0,
+                    })}
+                  </span>
+                </div>
               </div>
               <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
                 {t('wizard.customTranscriptHint')}
@@ -3231,6 +3379,11 @@ export const CreateWizard: React.FC<{
                 id="custom-narration-transcript"
                 rows={6}
                 value={narrationTranscript}
+                onFocus={(e) => {
+                  if (e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+                    placeCaretAtEnd(e.currentTarget);
+                  }
+                }}
                 onChange={(e) => {
                   transcriptTouchedRef.current = true;
                   setNarrationTranscript(e.target.value);
@@ -3795,9 +3948,14 @@ export const CreateWizard: React.FC<{
                   {quote.total} {t('common.creditsSuffix')}
                 </span>
               </div>
-              {draftSavedAt && (
+              {(autosave.saveStatus !== 'idle' || draftSavedAt) && (
                 <span className="hidden sm:inline-block text-[11px] text-[#6B6560] dark:text-[#B0A8A2] truncate">
-                  · {t('wizard.draftSavedNote')}
+                  ·{' '}
+                  {autosave.saveStatus === 'saving'
+                    ? t('drafts.statusSaving')
+                    : autosave.saveStatus === 'offline'
+                      ? t('drafts.statusOffline')
+                      : t('drafts.statusSaved')}
                 </span>
               )}
             </div>

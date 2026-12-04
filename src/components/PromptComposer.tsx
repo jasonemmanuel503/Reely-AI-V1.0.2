@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
+import { placeCaretAtEnd } from '../lib/draftPersistence.ts';
 import { t } from '../lib/i18n.ts';
 import { REFERENCE_ACCEPT_ATTRIBUTE, REFERENCE_UPLOAD_CONFIG } from '../shared/referenceConfig.ts';
 import type {
@@ -176,6 +177,8 @@ export interface PromptComposerProps {
   onSubmit: () => void;
   submitting?: boolean;
   externalErrorKey?: string | null;
+  saveStatusLabel?: string | null;
+  onClearPrompt?: () => void;
 }
 
 export const PromptComposer: React.FC<PromptComposerProps> = ({
@@ -198,6 +201,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onSubmit,
   submitting = false,
   externalErrorKey = null,
+  saveStatusLabel = null,
+  onClearPrompt,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -240,6 +245,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const [magicErrorKey, setMagicErrorKey] = useState<string | null>(null);
   const [ideas, setIdeas] = useState<IdeaSuggestion[]>([]);
   const shownIdeasHistoryRef = useRef<string[]>([]);
+
+  // Place caret at end when returning to an already-populated prompt
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !el.value) return;
+    placeCaretAtEnd(el);
+    caretRef.current = { start: el.value.length, end: el.value.length };
+  }, []);
 
   // Auto-grow textarea height
   useEffect(() => {
@@ -703,9 +716,37 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   return (
     <div className="space-y-4 sm:space-y-5">
       {/* Header */}
-      <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[#1C1917] dark:text-[#FAF8F6] leading-tight [text-wrap:balance]">
-        {t('prompt.heading')}
-      </h1>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[#1C1917] dark:text-[#FAF8F6] leading-tight [text-wrap:balance]">
+          {t('prompt.heading')}
+        </h1>
+        {(saveStatusLabel || value.length > 0) && (
+          <div className="flex items-center gap-2.5 text-xs">
+            {saveStatusLabel && (
+              <span className="text-[#6B6560] dark:text-[#B0A8A2] font-medium">
+                {saveStatusLabel}
+              </span>
+            )}
+            {value.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onClearPrompt) {
+                    onClearPrompt();
+                  } else {
+                    onChange('');
+                  }
+                  textareaRef.current?.focus();
+                }}
+                aria-label={t('prompt.clearPromptAria')}
+                className="text-xs font-semibold text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2 transition-colors"
+              >
+                {t('prompt.clearPrompt')}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Prompt Card with GPU-friendly animated border */}
       <div className={`prompt-border-shell ${shellStateClass}`}>

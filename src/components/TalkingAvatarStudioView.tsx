@@ -17,6 +17,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import { ApiError, apiFetch, apiFetchBlob, getAuthToken } from '../lib/api.ts';
+import {
+  clearLocalPrompt,
+  loadLocalDraftSnapshot,
+  loadLocalPrompt,
+  useDraftAutosave,
+} from '../lib/draftPersistence.ts';
 import { t } from '../lib/i18n.ts';
 import { formatDurationSeconds, formatXaf } from '../shared/credits.ts';
 import {
@@ -36,6 +42,7 @@ import {
   type AspectRatio,
   type CaptionPreset,
   type CharacterItem,
+  type CreationDraft,
   type CreditBalance,
   type CreditQuote,
   type LipSyncModelCatalogItem,
@@ -154,6 +161,13 @@ function makeRequestId(): string {
 }
 
 export const TalkingAvatarStudioView: React.FC<{
+  userId?: string;
+  draftId?: string | null;
+  initialDraft?: Record<string, unknown> | null;
+  draftUpdatedAt?: string | null;
+  onDraftIdAssigned?: (draftId: string) => void;
+  onDraftSaved?: (draft: CreationDraft) => void;
+  onDraftConverted?: (draftId: string) => void;
   catalog: CatalogBundle;
   balance: CreditBalance;
   projects: ProjectItem[];
@@ -165,6 +179,13 @@ export const TalkingAvatarStudioView: React.FC<{
   onOpenProject: (proj: ProjectItem) => void;
   onGoCredits: () => void;
 }> = ({
+  userId = '',
+  draftId = null,
+  initialDraft = null,
+  draftUpdatedAt = null,
+  onDraftIdAssigned,
+  onDraftSaved,
+  onDraftConverted,
   catalog,
   balance,
   projects,
@@ -188,34 +209,97 @@ export const TalkingAvatarStudioView: React.FC<{
   );
   const lipSyncConfigured = catalog.lipsync?.configured !== false;
 
+  const reconciledSeed = useMemo(() => {
+    const localSnap = userId ? loadLocalDraftSnapshot(userId, 'avatar', draftId) : null;
+    const srvTs = draftUpdatedAt ? Date.parse(draftUpdatedAt) : 0;
+    const localTs = localSnap?.updated_at ? Date.parse(localSnap.updated_at) : 0;
+    const useLocal = Boolean(localSnap && (!initialDraft || localTs > srvTs));
+    const base: Record<string, unknown> = useLocal
+      ? (localSnap?.payload ?? {})
+      : (initialDraft ?? localSnap?.payload ?? {});
+    const chosenTs = Math.max(srvTs || 0, localTs || 0);
+
+    const resolveText = (slot: string, field: string): string => {
+      const fromBase = typeof base[field] === 'string' ? (base[field] as string) : '';
+      const lp = userId ? loadLocalPrompt(userId, 'avatar', slot) : null;
+      if (lp && (Date.parse(lp.updated_at) >= chosenTs || !fromBase)) {
+        return lp.text;
+      }
+      return fromBase;
+    };
+
+    return {
+      base,
+      scriptText: resolveText('script', 'scriptText'),
+      buildPrompt: resolveText('build', 'buildPrompt'),
+      narrationTranscript: resolveText('transcript', 'narrationTranscript'),
+      lipsyncPrompt: resolveText('cue', 'lipsyncPrompt'),
+      draftId:
+        draftId ??
+        localSnap?.id ??
+        (userId ? loadLocalPrompt(userId, 'avatar', 'script')?.draftId ?? null : null),
+      updatedAt: draftUpdatedAt ?? localSnap?.updated_at ?? null,
+    };
+  }, []);
+  const sb = reconciledSeed.base;
+
   // Section 1: Avatar source state
-  const [sourceTab, setSourceTab] = useState<AvatarSourceTab>(
-    catalog.characters.length > 0 ? 'choose' : 'build',
-  );
-  const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(
-    catalog.characters[0]?.id ?? null,
-  );
+  const [sourceTab, setSourceTab] = useState<AvatarSourceTab>(() => {
+    const raw = sb.sourceTab;
+    if (raw === 'choose' || raw === 'build' || raw === 'upload') return raw;
+    return catalog.characters.length > 0 ? 'choose' : 'build';
+  });
+  const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(() => {
+    if (typeof sb.selectedCharacterId === 'string') return sb.selectedCharacterId;
+    if (sb.selectedCharacterId === null && typeof sb.uploadedPhotoId === 'string') return null;
+    return catalog.characters[0]?.id ?? null;
+  });
   const [failedCharImages, setFailedCharImages] = useState<Record<string, boolean>>({});
 
   // Build avatar from scratch
-  const [buildMode, setBuildMode] = useState<AvatarBuildMode>('prompt');
-  const [buildName, setBuildName] = useState('');
-  const [buildStyleId, setBuildStyleId] = useState(
-    catalog.styles.find((s) => s.slug === 'realistic_human')?.id ?? catalog.styles[0]?.id ?? '',
+  const [buildMode, setBuildMode] = useState<AvatarBuildMode>(() =>
+    sb.buildMode === 'guided' ? 'guided' : 'prompt',
   );
-  const [buildPrompt, setBuildPrompt] = useState('');
-  const [buildAge, setBuildAge] = useState('28-34');
-  const [buildGender, setBuildGender] = useState('Woman');
-  const [buildHair, setBuildHair] = useState('Shoulder-length dark waves');
-  const [buildOutfit, setBuildOutfit] = useState('Tailored charcoal blazer over cream tee');
-  const [buildMood, setBuildMood] = useState('Warm and confident');
-  const [buildSig, setBuildSig] = useState('Minimalist gold hoop earrings');
+  const [buildName, setBuildName] = useState(() =>
+    typeof sb.buildName === 'string' ? sb.buildName : '',
+  );
+  const [buildStyleId, setBuildStyleId] = useState(() =>
+    typeof sb.buildStyleId === 'string' && sb.buildStyleId
+      ? sb.buildStyleId
+      : catalog.styles.find((s) => s.slug === 'realistic_human')?.id ?? catalog.styles[0]?.id ?? '',
+  );
+  const [buildPrompt, setBuildPrompt] = useState(() => reconciledSeed.buildPrompt);
+  const [buildAge, setBuildAge] = useState(() =>
+    typeof sb.buildAge === 'string' ? sb.buildAge : '28-34',
+  );
+  const [buildGender, setBuildGender] = useState(() =>
+    typeof sb.buildGender === 'string' ? sb.buildGender : 'Woman',
+  );
+  const [buildHair, setBuildHair] = useState(() =>
+    typeof sb.buildHair === 'string' ? sb.buildHair : 'Shoulder-length dark waves',
+  );
+  const [buildOutfit, setBuildOutfit] = useState(() =>
+    typeof sb.buildOutfit === 'string'
+      ? sb.buildOutfit
+      : 'Tailored charcoal blazer over cream tee',
+  );
+  const [buildMood, setBuildMood] = useState(() =>
+    typeof sb.buildMood === 'string' ? sb.buildMood : 'Warm and confident',
+  );
+  const [buildSig, setBuildSig] = useState(() =>
+    typeof sb.buildSig === 'string' ? sb.buildSig : 'Minimalist gold hoop earrings',
+  );
   const [buildingAvatar, setBuildingAvatar] = useState(false);
   const [buildError, setBuildError] = useState<string | null>(null);
 
   // Upload portrait photo
-  const [photoRightsConfirmed, setPhotoRightsConfirmed] = useState(false);
+  const [photoRightsConfirmed, setPhotoRightsConfirmed] = useState(() =>
+    Boolean(sb.photoRightsConfirmed),
+  );
   const [uploadedPhoto, setUploadedPhoto] = useState<UploadItem | null>(null);
+  const restoredPhotoUploadIdRef = useRef<string | null>(
+    typeof sb.uploadedPhotoId === 'string' && sb.uploadedPhotoId ? sb.uploadedPhotoId : null,
+  );
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoUploadPct, setPhotoUploadPct] = useState(0);
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
@@ -225,11 +309,17 @@ export const TalkingAvatarStudioView: React.FC<{
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Section 2: Script, voice & model prompt box state
-  const [speechMode, setSpeechMode] = useState<SpeechMode>('ai');
-  const [clipTitle, setClipTitle] = useState('');
-  const [scriptText, setScriptText] = useState('');
-  const [lipsyncPrompt, setLipsyncPrompt] = useState('');
-  const [reelLanguage, setReelLanguage] = useState(defaultLanguage || 'en');
+  const [speechMode, setSpeechMode] = useState<SpeechMode>(() =>
+    sb.speechMode === 'custom' ? 'custom' : 'ai',
+  );
+  const [clipTitle, setClipTitle] = useState(() =>
+    typeof sb.clipTitle === 'string' ? sb.clipTitle : '',
+  );
+  const [scriptText, setScriptText] = useState(() => reconciledSeed.scriptText);
+  const [lipsyncPrompt, setLipsyncPrompt] = useState(() => reconciledSeed.lipsyncPrompt);
+  const [reelLanguage, setReelLanguage] = useState(() =>
+    typeof sb.reelLanguage === 'string' && sb.reelLanguage ? sb.reelLanguage : defaultLanguage || 'en',
+  );
   const prevDefaultLanguageRef = useRef(defaultLanguage);
 
   useEffect(() => {
@@ -249,12 +339,20 @@ export const TalkingAvatarStudioView: React.FC<{
   }, [catalog.voices, reelLanguage]);
 
   const [voiceId, setVoiceId] = useState<string>(() => {
-    const active = catalog.voices.filter((v) => v.active && v.language === (defaultLanguage || 'en'));
+    if (typeof sb.voiceId === 'string' && catalog.voices.some((v) => v.id === sb.voiceId)) {
+      return sb.voiceId;
+    }
+    const langCode = typeof sb.reelLanguage === 'string' && sb.reelLanguage ? sb.reelLanguage : defaultLanguage || 'en';
+    const active = catalog.voices.filter((v) => v.active && v.language === langCode);
     const pool = active.length > 0 ? active : catalog.voices.filter((v) => v.active);
     const std = pool.find((v) => v.tier === 'standard');
     return (onlyFreeCredits && std ? std.id : pool[0]?.id) ?? catalog.voices[0]?.id ?? '';
   });
-  const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
+  const [voiceSpeed, setVoiceSpeed] = useState<number>(() =>
+    typeof sb.voiceSpeed === 'number' && sb.voiceSpeed >= 0.5 && sb.voiceSpeed <= 2
+      ? sb.voiceSpeed
+      : 1.0,
+  );
 
   // Voice preview playback
   const [previewingVoice, setPreviewingVoice] = useState(false);
@@ -274,11 +372,20 @@ export const TalkingAvatarStudioView: React.FC<{
   }, [voicesForLang, voiceId, onlyFreeCredits]);
 
   // Custom voice upload & mic recording
-  const [audioRightsConfirmed, setAudioRightsConfirmed] = useState(false);
+  const [audioRightsConfirmed, setAudioRightsConfirmed] = useState(() =>
+    Boolean(sb.audioRightsConfirmed),
+  );
   const [customAudioUpload, setCustomAudioUpload] = useState<UploadItem | null>(null);
+  const restoredAudioUploadIdRef = useRef<string | null>(
+    typeof sb.customAudioUploadId === 'string' && sb.customAudioUploadId
+      ? sb.customAudioUploadId
+      : null,
+  );
   const [narrationIngest, setNarrationIngest] = useState<NarrationIngestItem | null>(null);
-  const [narrationTranscript, setNarrationTranscript] = useState('');
-  const transcriptTouchedRef = useRef(false);
+  const [narrationTranscript, setNarrationTranscript] = useState(
+    () => reconciledSeed.narrationTranscript,
+  );
+  const transcriptTouchedRef = useRef(Boolean(reconciledSeed.narrationTranscript));
   const [audioUploading, setAudioUploading] = useState(false);
   const [audioUploadPct, setAudioUploadPct] = useState(0);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -293,12 +400,28 @@ export const TalkingAvatarStudioView: React.FC<{
   const recordTimerRef = useRef<number | null>(null);
 
   // Model & format controls inside prompt box
-  const [lipsyncModel, setLipsyncModel] = useState<LipSyncModelId>(defaultLipSyncModel);
-  const [aspectRatio, setAspectRatio] = useState<AspectRatio>('9:16');
-  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(true);
-  const [captionPreset, setCaptionPreset] = useState<CaptionPreset>('bold_pop');
-  const [consentConfirmed, setConsentConfirmed] = useState<boolean>(false);
-  const [trainingConsent, setTrainingConsent] = useState<boolean>(false);
+  const [lipsyncModel, setLipsyncModel] = useState<LipSyncModelId>(() =>
+    typeof sb.lipsyncModel === 'string'
+      ? normalizeLipSyncModelId(sb.lipsyncModel, defaultLipSyncModel)
+      : defaultLipSyncModel,
+  );
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>(() =>
+    sb.aspectRatio === '16:9' ? '16:9' : '9:16',
+  );
+  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() =>
+    typeof sb.captionsEnabled === 'boolean' ? sb.captionsEnabled : true,
+  );
+  const [captionPreset, setCaptionPreset] = useState<CaptionPreset>(() =>
+    typeof sb.captionPreset === 'string' && (CAPTION_PRESETS as readonly string[]).includes(sb.captionPreset)
+      ? (sb.captionPreset as CaptionPreset)
+      : 'bold_pop',
+  );
+  const [consentConfirmed, setConsentConfirmed] = useState<boolean>(() =>
+    Boolean(sb.consentConfirmed),
+  );
+  const [trainingConsent, setTrainingConsent] = useState<boolean>(() =>
+    Boolean(sb.trainingConsent),
+  );
   const [audioRightsNudge, setAudioRightsNudge] = useState<boolean>(false);
   const [consentNudge, setConsentNudge] = useState<boolean>(false);
 
@@ -310,6 +433,153 @@ export const TalkingAvatarStudioView: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const requestIdRef = useRef<string>(makeRequestId());
+
+  // Re-validate restored upload IDs on mount so deleted files are reported cleanly
+  useEffect(() => {
+    const photoId = restoredPhotoUploadIdRef.current;
+    const audioId = restoredAudioUploadIdRef.current;
+    if (!photoId && !audioId) return;
+    restoredPhotoUploadIdRef.current = null;
+    restoredAudioUploadIdRef.current = null;
+    let cancelled = false;
+    void apiFetch<UploadItem[]>('/api/uploads')
+      .then((items) => {
+        if (cancelled) return;
+        let dropped = false;
+        if (photoId) {
+          const match = items.find((u) => u.id === photoId);
+          if (match) {
+            setUploadedPhoto(match);
+            setSelectedCharacterId(null);
+          } else {
+            dropped = true;
+          }
+        }
+        if (audioId) {
+          const match = items.find((u) => u.id === audioId);
+          if (match) {
+            setCustomAudioUpload(match);
+            void apiFetch<{ ingest: NarrationIngestItem }>(
+              `/api/narration/ingest/${encodeURIComponent(audioId)}`,
+            )
+              .then((r) => {
+                if (!cancelled && r.ingest) {
+                  setNarrationIngest(r.ingest);
+                }
+              })
+              .catch(() => {});
+          } else {
+            dropped = true;
+          }
+        }
+        if (dropped) {
+          setPhotoUploadError((prev) => prev || t('prompt.missingUploadDropped'));
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const avatarDraftPayload = useMemo(
+    () => ({
+      sourceTab,
+      selectedCharacterId,
+      uploadedPhotoId: uploadedPhoto?.id ?? null,
+      photoRightsConfirmed,
+      buildMode,
+      buildName,
+      buildStyleId,
+      buildPrompt,
+      buildAge,
+      buildGender,
+      buildHair,
+      buildOutfit,
+      buildMood,
+      buildSig,
+      speechMode,
+      clipTitle,
+      scriptText,
+      lipsyncPrompt,
+      reelLanguage,
+      voiceId,
+      voiceSpeed,
+      audioRightsConfirmed,
+      customAudioUploadId: customAudioUpload?.id ?? null,
+      narrationTranscript,
+      lipsyncModel,
+      aspectRatio,
+      captionsEnabled,
+      captionPreset,
+      consentConfirmed,
+      trainingConsent,
+    }),
+    [
+      sourceTab,
+      selectedCharacterId,
+      uploadedPhoto?.id,
+      photoRightsConfirmed,
+      buildMode,
+      buildName,
+      buildStyleId,
+      buildPrompt,
+      buildAge,
+      buildGender,
+      buildHair,
+      buildOutfit,
+      buildMood,
+      buildSig,
+      speechMode,
+      clipTitle,
+      scriptText,
+      lipsyncPrompt,
+      reelLanguage,
+      voiceId,
+      voiceSpeed,
+      audioRightsConfirmed,
+      customAudioUpload?.id,
+      narrationTranscript,
+      lipsyncModel,
+      aspectRatio,
+      captionsEnabled,
+      captionPreset,
+      consentConfirmed,
+      trainingConsent,
+    ],
+  );
+
+  const autosave = useDraftAutosave({
+    userId,
+    kind: 'avatar',
+    initialDraftId: reconciledSeed.draftId,
+    initialUpdatedAt: reconciledSeed.updatedAt,
+    step: 1,
+    payload: avatarDraftPayload,
+    title: clipTitle.trim() || undefined,
+    promptSlots: [
+      { slot: 'script', text: scriptText },
+      { slot: 'build', text: buildPrompt },
+      { slot: 'transcript', text: narrationTranscript },
+      { slot: 'cue', text: lipsyncPrompt },
+    ],
+    disabled: submitting,
+    onDraftIdAssigned,
+    onDraftSaved,
+  });
+
+  const draftSaveStatusLabel =
+    autosave.saveStatus === 'saving'
+      ? t('drafts.statusSaving')
+      : autosave.saveStatus === 'offline'
+        ? t('drafts.statusOffline')
+        : autosave.saveStatus === 'saved' ||
+            scriptText.trim().length > 0 ||
+            buildPrompt.trim().length > 0
+          ? t('prompt.draftSavedHint')
+          : null;
 
   const avatarProjects = useMemo(
     () => projects.filter((p) => p.project_kind === 'talking_avatar'),
@@ -939,10 +1209,21 @@ export const TalkingAvatarStudioView: React.FC<{
           caption_preset: captionPreset,
           lipsync_model: lipsyncModel,
           lipsync_consent_confirmed: true,
+          draft_id: autosave.draftId ?? undefined,
         }),
       });
 
       requestIdRef.current = makeRequestId();
+      const convertedDraftId = autosave.draftId;
+      autosave.markClearedOrConverted(true);
+      if (convertedDraftId) {
+        onDraftConverted?.(convertedDraftId);
+      }
+      autosave.resetForNextDraft();
+      setScriptText('');
+      setClipTitle('');
+      setLipsyncPrompt('');
+      setNarrationTranscript('');
       onBalanceChange(res.balance);
       setActiveClipId(res.projectId);
       void onProjectsRefresh();
@@ -1228,14 +1509,36 @@ export const TalkingAvatarStudioView: React.FC<{
                 </div>
 
                 {buildMode === 'prompt' ? (
-                  <TextArea
-                    id="av-build-prompt"
-                    label={t('avatarStudio.avatarPromptLabel')}
-                    placeholder={t('avatarStudio.avatarPromptPlaceholder')}
-                    value={buildPrompt}
-                    onChange={(e) => setBuildPrompt(e.target.value)}
-                    rows={3}
-                  />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="av-build-prompt"
+                        className="text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]"
+                      >
+                        {t('avatarStudio.avatarPromptLabel')}
+                      </label>
+                      {buildPrompt.length > 0 && (
+                        <button
+                          type="button"
+                          aria-label={t('prompt.clearPromptAria')}
+                          onClick={() => {
+                            setBuildPrompt('');
+                            if (userId) clearLocalPrompt(userId, 'avatar', 'build');
+                          }}
+                          className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+                        >
+                          {t('prompt.clearPrompt')}
+                        </button>
+                      )}
+                    </div>
+                    <TextArea
+                      id="av-build-prompt"
+                      placeholder={t('avatarStudio.avatarPromptPlaceholder')}
+                      value={buildPrompt}
+                      onChange={(e) => setBuildPrompt(e.target.value)}
+                      rows={3}
+                    />
+                  </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <TextInput
@@ -1409,9 +1712,16 @@ export const TalkingAvatarStudioView: React.FC<{
           <section className="bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] rounded-2xl overflow-hidden">
             {/* Prompt Box Header */}
             <div className="px-5 py-4 border-b border-[#EAE7E3] dark:border-[#2D2724] flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-display text-base font-bold text-[#1C1917] dark:text-[#FAF8F6]">
-                {t('avatarStudio.speechSectionTitle')}
-              </h2>
+              <div className="flex items-center gap-2.5">
+                <h2 className="font-display text-base font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+                  {t('avatarStudio.speechSectionTitle')}
+                </h2>
+                {draftSaveStatusLabel && (
+                  <span className="text-[11px] font-medium text-[#6B6560] dark:text-[#B0A8A2]">
+                    {draftSaveStatusLabel}
+                  </span>
+                )}
+              </div>
               <SegmentedControl<SpeechMode>
                 value={speechMode}
                 onChange={setSpeechMode}
@@ -1449,11 +1759,26 @@ export const TalkingAvatarStudioView: React.FC<{
                           cap: maxClipSec,
                         })}
                       </span>
-                      {rawEstimatedWordSec > maxClipSec && (
-                        <span className="text-[#B8420A] dark:text-[#FF8C4C] font-medium">
-                          {t('avatarStudio.durationCappedHint', { cap: maxClipSec })}
-                        </span>
-                      )}
+                      <div className="flex items-center gap-3">
+                        {scriptText.length > 0 && (
+                          <button
+                            type="button"
+                            aria-label={t('prompt.clearPromptAria')}
+                            onClick={() => {
+                              setScriptText('');
+                              if (userId) clearLocalPrompt(userId, 'avatar', 'script');
+                            }}
+                            className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+                          >
+                            {t('prompt.clearPrompt')}
+                          </button>
+                        )}
+                        {rawEstimatedWordSec > maxClipSec && (
+                          <span className="text-[#B8420A] dark:text-[#FF8C4C] font-medium">
+                            {t('avatarStudio.durationCappedHint', { cap: maxClipSec })}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -1619,16 +1944,39 @@ export const TalkingAvatarStudioView: React.FC<{
                         <audio controls src={narrationIngest.audio_url} className="w-full h-9" />
                       )}
 
-                      <TextArea
-                        id="av-custom-transcript"
-                        label={t('avatarStudio.transcriptEditLabel')}
-                        value={narrationTranscript}
-                        onChange={(e) => {
-                          transcriptTouchedRef.current = true;
-                          setNarrationTranscript(e.target.value);
-                        }}
-                        rows={2}
-                      />
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="av-custom-transcript"
+                            className="text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]"
+                          >
+                            {t('avatarStudio.transcriptEditLabel')}
+                          </label>
+                          {narrationTranscript.length > 0 && (
+                            <button
+                              type="button"
+                              aria-label={t('prompt.clearPromptAria')}
+                              onClick={() => {
+                                transcriptTouchedRef.current = true;
+                                setNarrationTranscript('');
+                                if (userId) clearLocalPrompt(userId, 'avatar', 'transcript');
+                              }}
+                              className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+                            >
+                              {t('prompt.clearPrompt')}
+                            </button>
+                          )}
+                        </div>
+                        <TextArea
+                          id="av-custom-transcript"
+                          value={narrationTranscript}
+                          onChange={(e) => {
+                            transcriptTouchedRef.current = true;
+                            setNarrationTranscript(e.target.value);
+                          }}
+                          rows={2}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>

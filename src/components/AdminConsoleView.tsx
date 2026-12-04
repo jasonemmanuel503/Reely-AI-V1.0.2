@@ -4529,7 +4529,9 @@ export const AdminConsoleView: React.FC<{
             const settingLabel =
               s.key === 'niche_match_confidence_threshold'
                 ? t('admin.setting_niche_match_confidence_threshold')
-                : s.key;
+                : s.key === 'draft_retention_days'
+                  ? t('admin.setting_draft_retention_days')
+                  : s.key;
             return (
               <div key={s.key} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
                 <div className="space-y-0.5">

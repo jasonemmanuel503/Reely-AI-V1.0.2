@@ -23,6 +23,12 @@ const UgcStudioView = lazy(() =>
 );
 import { Toast, type ToastData } from './components/ui/Toast.tsx';
 import { ApiError, apiFetch, getAuthToken, setAuthToken } from './lib/api.ts';
+import {
+  clearLocalDraftSnapshot,
+  clearLocalPrompt,
+  loadLocalDraftSnapshot,
+  reconcileServerDraftsWithLocal,
+} from './lib/draftPersistence.ts';
 import { t } from './lib/i18n.ts';
 import { showForegroundJobNotification } from './lib/notifications.ts';
 import {
@@ -33,6 +39,7 @@ import {
 } from './lib/router.ts';
 import type {
   BillingReturnOutcome,
+  CreationDraft,
   CreditBalance,
   FlowSession,
   NotificationsBundle,
@@ -40,7 +47,6 @@ import type {
   StudioActionPayload,
   UpgradeReason,
   UserProfile,
-  WizardDraft,
   WizardStatePayload,
 } from './shared/types.ts';
 
@@ -84,12 +90,14 @@ export default function App() {
     null
   );
   const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [wizardDraft, setWizardDraft] = useState<WizardDraft | null>(null);
+  const [drafts, setDrafts] = useState<CreationDraft[]>([]);
+  const [draftRetentionDays, setDraftRetentionDays] = useState<number>(90);
   const [notificationsBundle, setNotificationsBundle] = useState<NotificationsBundle | null>(null);
 
   const [route, setRoute] = useState<ShellRoute>(() => toShellRoute(initialParsed.route));
   const [adminTab, setAdminTab] = useState<AdminTab>(() => initialParsed.adminTab ?? 'overview');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(initialParsed.projectId);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(initialParsed.draftId);
   const [returnToFlowId, setReturnToFlowId] = useState<string | null>(initialParsed.returnTo);
   const defaultTitleRef = useRef<string>(
     typeof document !== 'undefined' ? document.title : 'Reely AI',
@@ -104,14 +112,28 @@ export default function App() {
   );
   const [wizardReturnBanner, setWizardReturnBanner] = useState<BillingReturnOutcome | null>(null);
 
-  // Studio & AI Video restoration state (for 402 upgrade-return flow)
+  // Studio & AI Video restoration state (for drafts & 402 upgrade-return flow)
   const [pendingStudioAction, setPendingStudioAction] = useState<StudioActionPayload | null>(null);
   const [studioUpgradeBanner, setStudioUpgradeBanner] = useState<BillingReturnOutcome | null>(null);
   const [videoStudioKey, setVideoStudioKey] = useState(1);
   const [videoDraftInitialState, setVideoDraftInitialState] =
     useState<Partial<VideoCreateDraftState> | null>(null);
   const [videoReturnBanner, setVideoReturnBanner] = useState<BillingReturnOutcome | null>(null);
+  const [avatarStudioKey, setAvatarStudioKey] = useState(1);
+  const [avatarDraftInitialState, setAvatarDraftInitialState] =
+    useState<Record<string, unknown> | null>(null);
+  const [ugcStudioKey, setUgcStudioKey] = useState(1);
+  const [ugcDraftInitialState, setUgcDraftInitialState] =
+    useState<Record<string, unknown> | null>(null);
   const [toast, setToast] = useState<ToastData | null>(null);
+
+  const userIdRef = useRef<string>(user?.id ?? '');
+  userIdRef.current = user?.id ?? '';
+  const routeRef = useRef<ShellRoute>(route);
+  routeRef.current = route;
+  const wizardStepRef = useRef<number>(wizardInitialStep);
+  wizardStepRef.current = wizardInitialStep;
+  const hydratedUrlDraftRef = useRef<boolean>(false);
 
   const navigate = useCallback(
     (
@@ -119,12 +141,21 @@ export default function App() {
       opts?: {
         adminTab?: AdminTab | null;
         projectId?: string | null;
+        draftId?: string | null;
         step?: number | null;
         returnTo?: string | null;
         replace?: boolean;
       }
     ) => {
       const nextProj = opts && 'projectId' in opts ? opts.projectId ?? null : activeProjectId;
+      const isCreatorRoute =
+        nextRoute === 'create' || nextRoute === 'video' || nextRoute === 'avatar' || nextRoute === 'ugc';
+      const nextDraft =
+        opts && 'draftId' in opts
+          ? opts.draftId ?? null
+          : isCreatorRoute && nextRoute === route
+            ? activeDraftId
+            : null;
       const nextReturn = opts && 'returnTo' in opts ? opts.returnTo ?? null : null;
       const nextAdminTab: AdminTab =
         nextRoute === 'admin'
@@ -135,6 +166,7 @@ export default function App() {
         setAdminTab(nextAdminTab);
       }
       if (opts && 'projectId' in opts) setActiveProjectId(nextProj);
+      setActiveDraftId(nextDraft);
       setReturnToFlowId(nextReturn);
 
       syncBrowserUrl(
@@ -145,13 +177,14 @@ export default function App() {
             nextRoute === 'reel' || nextRoute === 'progress' || nextRoute === 'ugc'
               ? nextProj
               : null,
+          draftId: isCreatorRoute ? nextDraft : null,
           step: nextRoute === 'create' ? opts?.step ?? wizardInitialStep : null,
           returnTo: nextRoute === 'credits' ? nextReturn : null,
         },
         opts?.replace ? 'replace' : 'push'
       );
     },
-    [activeProjectId, adminTab, route, wizardInitialStep]
+    [activeDraftId, activeProjectId, adminTab, route, wizardInitialStep]
   );
 
   // Redirect bare /admin (or invalid /admin/* subpaths) cleanly to /admin/overview on initial mount
@@ -206,6 +239,7 @@ export default function App() {
         }
       }
       setActiveProjectId(parsed.projectId);
+      setActiveDraftId(parsed.draftId);
       setReturnToFlowId(parsed.returnTo);
       if (parsed.route === 'create' && parsed.step) {
         setWizardInitialStep(parsed.step);
@@ -272,11 +306,11 @@ export default function App() {
     err.status === 503 &&
     (err.code === 'SUPABASE_NOT_CONFIGURED' || err.data?.code === 'SUPABASE_NOT_CONFIGURED');
 
-  const loadStudioData = useCallback(async () => {
+  const loadStudioData = useCallback(async (uidOverride?: string) => {
     const [catResult, projResult, draftResult, notifResult] = await Promise.allSettled([
       apiFetch<CatalogBundle & { whatsappSupportUrl: string }>('/api/catalog'),
       apiFetch<ProjectItem[]>('/api/projects'),
-      apiFetch<{ draft: WizardDraft | null }>('/api/wizard-draft'),
+      apiFetch<{ drafts: CreationDraft[]; retention_days?: number }>('/api/drafts'),
       apiFetch<NotificationsBundle>('/api/notifications'),
     ]);
 
@@ -304,11 +338,17 @@ export default function App() {
       warnings.push('projects');
     }
 
+    const uid = uidOverride ?? userIdRef.current;
     if (draftResult.status === 'fulfilled') {
-      setWizardDraft(draftResult.value.draft ?? null);
+      const serverDrafts = draftResult.value.drafts ?? [];
+      const merged = uid ? reconcileServerDraftsWithLocal(uid, serverDrafts) : serverDrafts;
+      setDrafts(merged);
+      if (typeof draftResult.value.retention_days === 'number') {
+        setDraftRetentionDays(draftResult.value.retention_days);
+      }
     } else {
-      console.warn('[App] wizard-draft load degraded:', draftResult.reason);
-      setWizardDraft(null);
+      console.warn('[App] drafts load degraded:', draftResult.reason);
+      setDrafts(uid ? reconcileServerDraftsWithLocal(uid, []) : []);
       warnings.push('draft');
     }
 
@@ -376,7 +416,7 @@ export default function App() {
         }
         setUser(me.user);
         setBalance(me.balance);
-        await loadStudioData();
+        await loadStudioData(me.user.id);
         refreshFailureCountRef.current = 0;
         if (!me.user.onboarding_completed) {
           setScreen('onboarding');
@@ -635,7 +675,7 @@ export default function App() {
     setUser(u);
     setBalance(bal);
     try {
-      await loadStudioData();
+      await loadStudioData(u.id);
       if (!u.phone_verified && authAction === 'signup') {
         setScreen('phone_verify');
       } else if (!u.onboarding_completed) {
@@ -648,6 +688,113 @@ export default function App() {
     }
   };
 
+  const applyDraftToCreatorState = useCallback(
+    (draft: CreationDraft, opts?: { stepOverride?: number | null }) => {
+      if (draft.kind === 'reel') {
+        const p = (draft.payload ?? {}) as Partial<WizardStatePayload>;
+        const stepToUse = opts?.stepOverride ?? draft.step ?? 1;
+        setWizardInitialNiche(typeof p.nicheId === 'string' ? p.nicheId : undefined);
+        setWizardInitialStep(stepToUse);
+        setWizardInitialState(p);
+        setWizardReturnBanner(null);
+        setWizardKey((k) => k + 1);
+        return;
+      }
+      if (draft.kind === 'video') {
+        setVideoDraftInitialState((draft.payload ?? {}) as Partial<VideoCreateDraftState>);
+        setVideoReturnBanner(null);
+        setVideoStudioKey((k) => k + 1);
+        return;
+      }
+      if (draft.kind === 'avatar') {
+        setAvatarDraftInitialState(draft.payload ?? {});
+        setAvatarStudioKey((k) => k + 1);
+        return;
+      }
+      if (draft.kind === 'ugc') {
+        setUgcDraftInitialState(draft.payload ?? {});
+        setUgcStudioKey((k) => k + 1);
+      }
+    },
+    [],
+  );
+
+  // Hydrate initial deep-linked ?draft=<id> on first load
+  useEffect(() => {
+    if (screen !== 'studio' || !user?.id || hydratedUrlDraftRef.current) return;
+    hydratedUrlDraftRef.current = true;
+    const urlDraftId = initialParsed.draftId;
+    if (!urlDraftId) return;
+
+    const existing = drafts.find((d) => d.id === urlDraftId);
+    if (existing) {
+      applyDraftToCreatorState(existing, { stepOverride: initialParsed.step });
+      return;
+    }
+
+    void apiFetch<{ draft: CreationDraft }>(`/api/drafts/${encodeURIComponent(urlDraftId)}`)
+      .then((res) => {
+        const local = loadLocalDraftSnapshot(user.id, res.draft.kind, res.draft.id);
+        const chosen =
+          local && Date.parse(local.updated_at) > Date.parse(res.draft.updated_at)
+            ? { ...res.draft, step: local.step, payload: local.payload, updated_at: local.updated_at }
+            : res.draft;
+        applyDraftToCreatorState(chosen, { stepOverride: initialParsed.step });
+      })
+      .catch(() => {
+        // Fallback to localStorage draft if server unavailable
+        const kinds: Array<'reel' | 'video' | 'avatar' | 'ugc'> = ['reel', 'video', 'avatar', 'ugc'];
+        for (const k of kinds) {
+          const local = loadLocalDraftSnapshot(user.id, k, urlDraftId);
+          if (local) {
+            applyDraftToCreatorState(
+              {
+                id: local.id,
+                user_id: user.id,
+                kind: local.kind,
+                step: local.step,
+                payload: local.payload,
+                title: local.title,
+                thumbnail_url: local.thumbnail_url,
+                status: 'active',
+                created_at: local.updated_at,
+                updated_at: local.updated_at,
+              },
+              { stepOverride: initialParsed.step },
+            );
+            break;
+          }
+        }
+      });
+  }, [applyDraftToCreatorState, drafts, initialParsed.draftId, initialParsed.step, screen, user?.id]);
+
+  const handleDraftIdAssigned = useCallback((expectedRoute: ShellRoute, nextDraftId: string) => {
+    setActiveDraftId(nextDraftId);
+    if (routeRef.current === expectedRoute) {
+      syncBrowserUrl(
+        {
+          route: toRouterRoute(expectedRoute),
+          draftId: nextDraftId,
+          step: expectedRoute === 'create' ? wizardStepRef.current : null,
+        },
+        'replace',
+      );
+    }
+  }, []);
+
+  const handleDraftSaved = useCallback((saved: CreationDraft) => {
+    setDrafts((prev) => {
+      const idx = prev.findIndex((d) => d.id === saved.id);
+      const next = idx >= 0 ? prev.map((d, i) => (i === idx ? saved : d)) : [saved, ...prev];
+      return next.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+    });
+  }, []);
+
+  const handleDraftConverted = useCallback((convertedId: string) => {
+    setDrafts((prev) => prev.filter((d) => d.id !== convertedId));
+    setActiveDraftId((curr) => (curr === convertedId ? null : curr));
+  }, []);
+
   const handleStartFreshWizard = useCallback(
     (nicheId?: string) => {
       setWizardInitialNiche(nicheId);
@@ -655,7 +802,7 @@ export default function App() {
       setWizardInitialState(null);
       setWizardReturnBanner(null);
       setWizardKey((k) => k + 1);
-      navigate('create', { step: 1 });
+      navigate('create', { step: 1, draftId: null });
     },
     [navigate]
   );
@@ -672,29 +819,57 @@ export default function App() {
     });
     setWizardReturnBanner(null);
     setWizardKey((k) => k + 1);
-    navigate('create', { step: 1 });
+    navigate('create', { step: 1, draftId: null });
   }, [catalog, navigate]);
 
   const handleResumeDraft = useCallback(
-    (draft: WizardDraft) => {
-      setWizardInitialNiche(draft.payload?.nicheId);
-      setWizardInitialStep(draft.step || 1);
-      setWizardInitialState(draft.payload ?? null);
-      setWizardReturnBanner(null);
-      setWizardKey((k) => k + 1);
-      navigate('create', { step: draft.step || 1 });
+    (draft: CreationDraft) => {
+      applyDraftToCreatorState(draft);
+      if (draft.kind === 'reel') {
+        navigate('create', { step: draft.step || 1, draftId: draft.id });
+        return;
+      }
+      if (draft.kind === 'video') {
+        navigate('video', { draftId: draft.id });
+        return;
+      }
+      if (draft.kind === 'avatar') {
+        navigate('avatar', { draftId: draft.id });
+        return;
+      }
+      const adId = typeof draft.payload?.adId === 'string' && draft.payload.adId ? draft.payload.adId : null;
+      navigate('ugc', { projectId: adId, draftId: draft.id });
     },
-    [navigate]
+    [applyDraftToCreatorState, navigate]
   );
 
-  const handleDiscardDraft = useCallback(async () => {
-    try {
-      await apiFetch('/api/wizard-draft', { method: 'DELETE' });
-      setWizardDraft(null);
-    } catch (err) {
-      console.warn('[App] discard draft failed:', err);
-    }
-  }, []);
+  const handleDiscardDraft = useCallback(
+    async (draft: CreationDraft) => {
+      try {
+        await apiFetch(`/api/drafts/${encodeURIComponent(draft.id)}`, { method: 'DELETE' });
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) {
+          throw err;
+        }
+      }
+      const uid = userIdRef.current;
+      if (uid) {
+        clearLocalDraftSnapshot(uid, draft.kind, draft.id);
+        const slotMap: Record<CreationDraft['kind'], string[]> = {
+          reel: ['topic', 'transcript'],
+          video: ['prompt'],
+          avatar: ['script', 'build', 'transcript', 'cue'],
+          ugc: ['productName', 'voiceover', 'adCopy'],
+        };
+        for (const s of slotMap[draft.kind]) {
+          clearLocalPrompt(uid, draft.kind, s);
+        }
+      }
+      setDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+      setActiveDraftId((curr) => (curr === draft.id ? null : curr));
+    },
+    [],
+  );
 
   const handleStartWizardUpgrade = useCallback(
     async (state: WizardStatePayload, step: number, reason: UpgradeReason) => {
@@ -1011,19 +1186,19 @@ export default function App() {
               ugcAccessible={Boolean(
                 catalog?.ugcAccessible ?? (catalog?.ugc?.enabled || user.role === 'admin')
               )}
-              wizardDraft={wizardDraft}
+              activeDrafts={drafts}
               onResumeDraft={handleResumeDraft}
-              onDiscardDraft={() => void handleDiscardDraft()}
+              onDiscardDraft={(d) => void handleDiscardDraft(d).catch((err) => console.warn('[App] discard draft failed:', err))}
               onMarkAllSeen={() => void handleMarkAllSeen()}
               onStartCreate={(nId) => handleStartFreshWizard(nId)}
               onStartTalkingReel={handleStartTalkingReel}
-              onOpenAvatarStudio={() => navigate('avatar')}
-              onOpenUgcStudio={() => navigate('ugc', { projectId: null })}
+              onOpenAvatarStudio={() => navigate('avatar', { draftId: null })}
+              onOpenUgcStudio={() => navigate('ugc', { projectId: null, draftId: null })}
               onOpenVideoStudio={() => {
                 setVideoDraftInitialState(null);
                 setVideoReturnBanner(null);
                 setVideoStudioKey((k) => k + 1);
-                navigate('video');
+                navigate('video', { draftId: null });
               }}
               onOpenProject={(proj) => {
                 if (proj.status === 'ready' && proj.completed_unseen) {
@@ -1047,6 +1222,12 @@ export default function App() {
             <ErrorBoundary section="create-wizard">
               <CreateWizard
                 key={wizardKey}
+                userId={user.id}
+                draftId={activeDraftId}
+                draftUpdatedAt={drafts.find((d) => d.id === activeDraftId)?.updated_at ?? null}
+                onDraftIdAssigned={(nextId) => handleDraftIdAssigned('create', nextId)}
+                onDraftSaved={handleDraftSaved}
+                onDraftConverted={handleDraftConverted}
                 catalog={catalog}
                 balance={balance}
                 isAdmin={user.role === 'admin'}
@@ -1058,7 +1239,8 @@ export default function App() {
                 returnBanner={wizardReturnBanner}
                 onDismissReturnBanner={() => setWizardReturnBanner(null)}
                 onStepChange={(nextStep) => {
-                  syncBrowserUrl({ route: 'create', step: nextStep }, 'replace');
+                  setWizardInitialStep(nextStep);
+                  syncBrowserUrl({ route: 'create', step: nextStep, draftId: activeDraftId }, 'replace');
                 }}
                 onCancel={() => {
                   void loadStudioData();
@@ -1098,10 +1280,6 @@ export default function App() {
                 }
                 onCreated={(projectId, nextBalance) => {
                   setBalance(nextBalance);
-                  setWizardDraft(null);
-                  void apiFetch('/api/wizard-draft', { method: 'DELETE' }).catch((err) => {
-                    console.warn('[App] failed clearing wizard draft after create:', err);
-                  });
                   void loadStudioData();
                   navigate('progress', { projectId });
                 }}
@@ -1113,6 +1291,12 @@ export default function App() {
             <ErrorBoundary section="video-studio">
               <VideoStudioView
                 key={videoStudioKey}
+                userId={user.id}
+                draftId={activeDraftId}
+                draftUpdatedAt={drafts.find((d) => d.id === activeDraftId)?.updated_at ?? null}
+                onDraftIdAssigned={(nextId) => handleDraftIdAssigned('video', nextId)}
+                onDraftSaved={handleDraftSaved}
+                onDraftConverted={handleDraftConverted}
                 videoCatalog={catalog.video}
                 styles={catalog.styles}
                 characters={catalog.characters}
@@ -1142,6 +1326,14 @@ export default function App() {
           {route === 'avatar' && (
             <ErrorBoundary section="talking-avatar-studio">
               <TalkingAvatarStudioView
+                key={avatarStudioKey}
+                userId={user.id}
+                draftId={activeDraftId}
+                initialDraft={avatarDraftInitialState}
+                draftUpdatedAt={drafts.find((d) => d.id === activeDraftId)?.updated_at ?? null}
+                onDraftIdAssigned={(nextId) => handleDraftIdAssigned('avatar', nextId)}
+                onDraftSaved={handleDraftSaved}
+                onDraftConverted={handleDraftConverted}
                 catalog={catalog}
                 balance={balance}
                 projects={projects}
@@ -1171,6 +1363,14 @@ export default function App() {
             <ErrorBoundary section="ugc-studio">
               <Suspense fallback={<div className="py-12 text-center text-sm text-zinc-400">{t('common.loading')}</div>}>
                 <UgcStudioView
+                  key={ugcStudioKey}
+                  userId={user.id}
+                  draftId={activeDraftId}
+                  initialDraftPayload={ugcDraftInitialState}
+                  draftUpdatedAt={drafts.find((d) => d.id === activeDraftId)?.updated_at ?? null}
+                  onDraftIdAssigned={(nextId) => handleDraftIdAssigned('ugc', nextId)}
+                  onDraftSaved={handleDraftSaved}
+                  onDraftConverted={handleDraftConverted}
                   initialAdId={activeProjectId}
                   ugcCatalog={catalog.ugc}
                   ugcAccessible={Boolean(
@@ -1185,7 +1385,7 @@ export default function App() {
                   onProjectsRefresh={() => void refreshProjectsAndNotifications()}
                   onAdSelected={(adId) => {
                     setActiveProjectId(adId);
-                    syncBrowserUrl({ route: 'ugc', projectId: adId }, 'replace');
+                    syncBrowserUrl({ route: 'ugc', projectId: adId, draftId: activeDraftId }, 'replace');
                   }}
                   onBackHome={() => navigate('home', { projectId: null })}
                   onGoCredits={() => navigate('credits')}
@@ -1291,6 +1491,8 @@ export default function App() {
           {route === 'library' && (
             <LibraryView
               projects={projects}
+              drafts={drafts}
+              draftRetentionDays={draftRetentionDays}
               characters={catalog.characters}
               styles={catalog.styles}
               onOpenProject={(proj) => {
@@ -1305,6 +1507,8 @@ export default function App() {
                   projectId: proj.id,
                 });
               }}
+              onResumeDraft={handleResumeDraft}
+              onDeleteDraft={handleDiscardDraft}
               onRefreshProjects={() => void loadStudioData()}
               onCharactersChanged={() => loadStudioData()}
               onStartCreate={() => handleStartFreshWizard(undefined)}
@@ -1329,7 +1533,8 @@ export default function App() {
                 setAuthToken(null);
                 setUser(null);
                 setBalance(null);
-                setWizardDraft(null);
+                setDrafts([]);
+                setActiveDraftId(null);
                 setNotificationsBundle(null);
                 setScreen('landing');
               }}

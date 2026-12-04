@@ -21,8 +21,10 @@ import {
   DEFAULT_LIPSYNC_MAX_CLIP_SECONDS,
   LIPSYNC_MODELS,
 } from '../shared/lipsyncModels.ts';
+import { deriveDraftTitle, getTotalStepsForDraftKind } from '../shared/drafts.ts';
 import type {
   CharacterItem,
+  CreationDraft,
   CreditBalance,
   LipSyncCatalogConfig,
   Niche,
@@ -45,9 +47,10 @@ export const HomeView: React.FC<{
   videoCatalog?: VideoPublicCatalog;
   ugcCatalog?: UgcPublicCatalog;
   ugcAccessible?: boolean;
+  activeDrafts?: CreationDraft[];
   wizardDraft?: WizardDraft | null;
-  onResumeDraft?: (draft: WizardDraft) => void;
-  onDiscardDraft?: () => void;
+  onResumeDraft?: (draft: CreationDraft) => void;
+  onDiscardDraft?: (draft: CreationDraft) => void;
   onMarkAllSeen?: () => void;
   onStartCreate: (nicheId?: string) => void;
   onStartTalkingReel?: () => void;
@@ -68,6 +71,7 @@ export const HomeView: React.FC<{
   videoCatalog,
   ugcCatalog,
   ugcAccessible = false,
+  activeDrafts = [],
   wizardDraft = null,
   onResumeDraft,
   onDiscardDraft,
@@ -100,10 +104,36 @@ export const HomeView: React.FC<{
   const lipSyncCapSec = lipsyncConfig?.max_clip_seconds ?? DEFAULT_LIPSYNC_MAX_CLIP_SECONDS;
   const featuredCharacters = characters.slice(0, 3);
 
-  const draftLabel =
-    wizardDraft?.payload?.title?.trim() ||
-    wizardDraft?.payload?.topic?.trim()?.slice(0, 70) ||
-    t('home.draftUntitled');
+  const topDraft: CreationDraft | null =
+    activeDrafts[0] ??
+    (wizardDraft
+      ? {
+          id: wizardDraft.id,
+          user_id: wizardDraft.user_id,
+          kind: 'reel',
+          step: wizardDraft.step || 1,
+          payload: (wizardDraft.payload ?? {}) as Record<string, unknown>,
+          title: deriveDraftTitle('reel', (wizardDraft.payload ?? {}) as Record<string, unknown>),
+          thumbnail_url: null,
+          status: 'active',
+          created_at: wizardDraft.updated_at,
+          updated_at: wizardDraft.updated_at,
+        }
+      : null);
+
+  const draftKindLabel = topDraft
+    ? topDraft.kind === 'video'
+      ? t('drafts.kindVideo')
+      : topDraft.kind === 'avatar'
+        ? t('drafts.kindAvatar')
+        : topDraft.kind === 'ugc'
+          ? t('drafts.kindUgc')
+          : t('drafts.kindReel')
+    : '';
+  const draftTotalSteps = topDraft ? getTotalStepsForDraftKind(topDraft.kind) : 1;
+  const draftLabel = topDraft
+    ? deriveDraftTitle(topDraft.kind, topDraft.payload, topDraft.title)
+    : t('home.draftUntitled');
 
   return (
     <div className="space-y-8">
@@ -317,26 +347,34 @@ export const HomeView: React.FC<{
         </section>
       )}
 
-      {/* Continue saved wizard draft */}
-      {wizardDraft && onResumeDraft && (
+      {/* Continue saved draft */}
+      {topDraft && onResumeDraft && (
         <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#171412] border border-[#FFB27A] dark:border-[#8A3D19] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-[#FFF4EC] dark:bg-[#2A1810] text-[#E5540A] dark:text-[#FF8C4C] flex items-center justify-center shrink-0">
               <FileEdit className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <p className="font-display text-sm font-bold text-[#1C1917] dark:text-[#FAF8F6]">
-                {t('home.draftHeading')} · {t('home.draftSubtitle', { step: wizardDraft.step })}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFF4EC] dark:bg-[#2A1810] text-[#B8420A] dark:text-[#FF8C4C] text-[11px] font-semibold">
+                  {draftKindLabel}
+                </span>
+                <p className="font-display text-sm font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+                  {t('home.draftHeading')}
+                  {draftTotalSteps > 1
+                    ? ` · ${t('drafts.stepLabel', { step: topDraft.step, total: draftTotalSteps })}`
+                    : ''}
+                </p>
+              </div>
               <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] truncate mt-0.5">{draftLabel}</p>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <PrimaryButton onClick={() => onResumeDraft(wizardDraft)}>
+            <PrimaryButton onClick={() => onResumeDraft(topDraft)}>
               {t('home.draftResume')}
             </PrimaryButton>
             {onDiscardDraft && (
-              <SecondaryButton onClick={onDiscardDraft} aria-label={t('home.draftDiscard')}>
+              <SecondaryButton onClick={() => onDiscardDraft(topDraft)} aria-label={t('home.draftDiscard')}>
                 <Trash2 className="w-4 h-4" />
                 <span>{t('common.discard')}</span>
               </SecondaryButton>

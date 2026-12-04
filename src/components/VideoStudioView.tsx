@@ -28,6 +28,12 @@ import {
   Wand2,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
+import {
+  clearLocalPrompt,
+  loadLocalDraftSnapshot,
+  loadLocalPrompt,
+  useDraftAutosave,
+} from '../lib/draftPersistence.ts';
 import { t } from '../lib/i18n.ts';
 import { MAX_PROJECT_CHARACTERS } from '../shared/credits.ts';
 import {
@@ -38,6 +44,7 @@ import {
   type CaptionPreset,
   type CharacterConsistencyMode,
   type CharacterItem,
+  type CreationDraft,
   type CreditBalance,
   type Language,
   type MotionPreset,
@@ -154,6 +161,12 @@ function pickDefaultStandardVoiceId(
 
 export const VideoStudioView: React.FC<{
   projectId?: string | null;
+  userId?: string;
+  draftId?: string | null;
+  draftUpdatedAt?: string | null;
+  onDraftIdAssigned?: (draftId: string) => void;
+  onDraftSaved?: (draft: CreationDraft) => void;
+  onDraftConverted?: (draftId: string) => void;
   videoCatalog?: VideoPublicCatalog;
   styles?: StyleItem[];
   characters?: CharacterItem[];
@@ -183,6 +196,12 @@ export const VideoStudioView: React.FC<{
   ) => Promise<void> | void;
 }> = ({
   projectId = null,
+  userId = '',
+  draftId = null,
+  draftUpdatedAt = null,
+  onDraftIdAssigned,
+  onDraftSaved,
+  onDraftConverted,
   videoCatalog,
   styles = [],
   characters = [],
@@ -229,61 +248,87 @@ export const VideoStudioView: React.FC<{
     [maxDuration, minDuration],
   );
 
-  const [prompt, setPrompt] = useState(() => initialDraft?.prompt ?? '');
-  const [tier, setTier] = useState<VideoTier>(() => initialDraft?.tier ?? 'standard');
+  const reconciledSeed = useMemo(() => {
+    if (isDetailMode) {
+      return { state: {} as Partial<VideoCreateDraftState>, draftId: null as string | null, updatedAt: null as string | null };
+    }
+    const localSnap = userId ? loadLocalDraftSnapshot(userId, 'video', draftId) : null;
+    const localPrompt = userId ? loadLocalPrompt(userId, 'video', 'prompt') : null;
+    const srvTs = draftUpdatedAt ? Date.parse(draftUpdatedAt) : 0;
+    const localTs = localSnap?.updated_at ? Date.parse(localSnap.updated_at) : 0;
+    const useLocal = Boolean(localSnap && (!initialDraft || localTs > srvTs));
+    const chosen: Partial<VideoCreateDraftState> = useLocal
+      ? ((localSnap?.payload as Partial<VideoCreateDraftState>) ?? {})
+      : (initialDraft ?? (localSnap?.payload as Partial<VideoCreateDraftState>) ?? {});
+    const chosenTs = Math.max(srvTs || 0, localTs || 0);
+    const promptTs = localPrompt?.updated_at ? Date.parse(localPrompt.updated_at) : 0;
+    const resolvedPrompt =
+      localPrompt && (promptTs >= chosenTs || !chosen.prompt)
+        ? localPrompt.text
+        : chosen.prompt ?? '';
+    return {
+      state: { ...chosen, prompt: resolvedPrompt },
+      draftId: draftId ?? localPrompt?.draftId ?? localSnap?.id ?? null,
+      updatedAt: draftUpdatedAt ?? localSnap?.updated_at ?? null,
+    };
+  }, []);
+  const seed = reconciledSeed.state;
+
+  const [prompt, setPrompt] = useState(() => seed.prompt ?? '');
+  const [tier, setTier] = useState<VideoTier>(() => seed.tier ?? 'standard');
   const [orientation, setOrientation] = useState<AspectRatio>(
-    () => initialDraft?.orientation ?? '9:16',
+    () => seed.orientation ?? '9:16',
   );
   const [durationSeconds, setDurationSeconds] = useState<number>(() =>
     clampDur(
-      initialDraft?.durationSeconds ??
+      seed.durationSeconds ??
         (accountTier === 'free' ? Math.max(minDuration, Math.min(10, videoCatalog?.free_limits.clip_seconds ?? 8)) : 10),
     ),
   );
 
   // Story Mode & Hybrid/Full Mode state
-  const [storyMode, setStoryMode] = useState<boolean>(() => Boolean(initialDraft?.storyMode));
+  const [storyMode, setStoryMode] = useState<boolean>(() => Boolean(seed.storyMode));
   const [videoMode, setVideoMode] = useState<VideoMode>(
     () =>
-      initialDraft?.videoMode ??
-      initialDraft?.planSnapshot?.params.mode ??
-      (initialDraft?.storyMode ? 'hybrid' : 'full'),
+      seed.videoMode ??
+      seed.planSnapshot?.params.mode ??
+      (seed.storyMode ? 'hybrid' : 'full'),
   );
   const [sfxEnabled, setSfxEnabled] = useState<boolean>(
     () =>
       !onlyFreeCredits &&
       Boolean(videoCatalog?.sfx_enabled ?? addons?.sfx_enabled) &&
-      Boolean(initialDraft?.sfxEnabled),
+      Boolean(seed.sfxEnabled),
   );
   const [styleId, setStyleId] = useState<string>(
-    () => initialDraft?.styleId ?? styles[0]?.id ?? '',
+    () => seed.styleId ?? styles[0]?.id ?? '',
   );
   const [characterMode, setCharacterMode] = useState<CharacterConsistencyMode>(() => {
-    if (initialDraft?.characterMode) return initialDraft.characterMode;
-    if (initialDraft?.characterIds && initialDraft.characterIds.length > 0) return 'every_scene';
+    if (seed.characterMode) return seed.characterMode;
+    if (seed.characterIds && seed.characterIds.length > 0) return 'every_scene';
     return 'off';
   });
   const [characterIds, setCharacterIds] = useState<string[]>(() =>
-    Array.isArray(initialDraft?.characterIds)
-      ? initialDraft.characterIds.slice(0, MAX_PROJECT_CHARACTERS)
+    Array.isArray(seed.characterIds)
+      ? seed.characterIds.slice(0, MAX_PROJECT_CHARACTERS)
       : [],
   );
   const [chainLastFrame, setChainLastFrame] = useState<boolean>(
-    () => initialDraft?.chainLastFrame ?? true,
+    () => seed.chainLastFrame ?? true,
   );
 
   // Phase 4B-1 Story Plan & Review State
   const [draftPlan, setDraftPlan] = useState<VideoPlanItem | null>(
-    () => initialDraft?.planSnapshot ?? null,
+    () => seed.planSnapshot ?? null,
   );
   const [editedTitle, setEditedTitle] = useState<string>(
-    () => initialDraft?.planSnapshot?.plan.title ?? '',
+    () => seed.planSnapshot?.plan.title ?? '',
   );
   const [editedScript, setEditedScript] = useState<string>(
-    () => initialDraft?.planSnapshot?.plan.full_script ?? '',
+    () => seed.planSnapshot?.plan.full_script ?? '',
   );
   const [editedScenes, setEditedScenes] = useState<VideoPlanScene[]>(
-    () => initialDraft?.planSnapshot?.plan.scenes ?? [],
+    () => seed.planSnapshot?.plan.scenes ?? [],
   );
   const [planDirty, setPlanDirty] = useState(false);
   const [planWriting, setPlanWriting] = useState(false);
@@ -294,47 +339,47 @@ export const VideoStudioView: React.FC<{
 
   // Phase 4B-1 Optional Narration + Captions State (OFF by default)
   const [narrationEnabled, setNarrationEnabled] = useState<boolean>(() =>
-    Boolean(initialDraft?.narration),
+    Boolean(seed.narration),
   );
   const [voiceLanguage, setVoiceLanguage] = useState<string>(
-    () => initialDraft?.language ?? defaultLanguage ?? 'en',
+    () => seed.language ?? defaultLanguage ?? 'en',
   );
   const [voiceId, setVoiceId] = useState<string>(() =>
     pickDefaultStandardVoiceId(
       voices,
-      initialDraft?.language ?? defaultLanguage ?? 'en',
+      seed.language ?? defaultLanguage ?? 'en',
       onlyFreeCredits,
-      initialDraft?.voiceId,
+      seed.voiceId,
     ),
   );
   const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>(() =>
     !onlyFreeCredits &&
     Boolean(addons?.premium_voice_enabled) &&
-    initialDraft?.voiceProvider === 'eleven_v3'
+    seed.voiceProvider === 'eleven_v3'
       ? 'eleven_v3'
       : 'gemini',
   );
   const [premiumVoiceId, setPremiumVoiceId] = useState<string | null>(() =>
     !onlyFreeCredits &&
     Boolean(addons?.premium_voice_enabled) &&
-    initialDraft?.premiumVoiceId
-      ? initialDraft.premiumVoiceId
+    seed.premiumVoiceId
+      ? seed.premiumVoiceId
       : null,
   );
   const [voiceSpeed, setVoiceSpeed] = useState<number>(() => {
-    const raw = initialDraft?.voiceSpeed ?? 1.0;
+    const raw = seed.voiceSpeed ?? 1.0;
     return Math.max(0.85, Math.min(1.15, raw));
   });
   const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(
-    () => initialDraft?.captionsEnabled ?? true,
+    () => seed.captionsEnabled ?? true,
   );
   const [captionPreset, setCaptionPreset] = useState<CaptionPreset>(
-    () => initialDraft?.captionPreset ?? 'bold_pop',
+    () => seed.captionPreset ?? 'bold_pop',
   );
   const [captionFont, setCaptionFont] = useState<string>(() =>
     normalizeCaptionFont(
-      initialDraft?.captionFont ??
-        languages.find((l) => l.code === (initialDraft?.language ?? 'en'))?.caption_font ??
+      seed.captionFont ??
+        languages.find((l) => l.code === (seed.language ?? 'en'))?.caption_font ??
         DEFAULT_CAPTION_FONT,
     ),
   );
@@ -353,10 +398,10 @@ export const VideoStudioView: React.FC<{
 
   // First-frame image attachment
   const [rightsConfirmed, setRightsConfirmed] = useState(() =>
-    Boolean(initialDraft?.rightsConfirmed),
+    Boolean(seed.rightsConfirmed),
   );
   const [sourceUploadId, setSourceUploadId] = useState<string | null>(
-    () => initialDraft?.sourceUploadId ?? null,
+    () => seed.sourceUploadId ?? null,
   );
   const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string | null>(null);
   const [sourceFileName, setSourceFileName] = useState<string | null>(null);
@@ -465,6 +510,107 @@ export const VideoStudioView: React.FC<{
       : 'gemini';
   const effectiveNarration = storyMode && narrationEnabled;
   const effectiveSfx = !onlyFreeCredits && videoSfxAvailable && sfxEnabled;
+
+  // Verify restored uploaded image still exists in user uploads
+  useEffect(() => {
+    if (isDetailMode || !sourceUploadId || sourcePreviewUrl) return;
+    let cancelled = false;
+    void apiFetch<Array<{ id: string; url?: string; filename?: string }>>('/api/uploads')
+      .then((items) => {
+        if (cancelled) return;
+        const match = items.find((u) => u.id === sourceUploadId);
+        if (match && match.url) {
+          setSourcePreviewUrl(match.url);
+          setSourceFileName(match.filename || 'First frame');
+        } else {
+          setSourceUploadId(null);
+          setAttachNotice(t('prompt.missingUploadDropped'));
+        }
+      })
+      .catch(() => {
+        // Non-fatal check
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDetailMode, sourceUploadId, sourcePreviewUrl]);
+
+  const draftSnapshotPayload = useMemo(
+    () => ({
+      prompt,
+      tier,
+      orientation,
+      durationSeconds,
+      sourceUploadId,
+      rightsConfirmed,
+      storyMode,
+      videoMode,
+      sfxEnabled,
+      styleId,
+      characterIds: effectiveCharacterIds,
+      characterMode: effectiveCharacterMode,
+      chainLastFrame,
+      planSnapshot: draftPlan,
+      narration: narrationEnabled,
+      language: voiceLanguage,
+      voiceId,
+      voiceProvider: effectiveVoiceProvider,
+      premiumVoiceId: selectedPremiumVoice?.id ?? premiumVoiceId,
+      voiceSpeed,
+      captionsEnabled,
+      captionPreset,
+      captionFont,
+    }),
+    [
+      prompt,
+      tier,
+      orientation,
+      durationSeconds,
+      sourceUploadId,
+      rightsConfirmed,
+      storyMode,
+      videoMode,
+      sfxEnabled,
+      styleId,
+      effectiveCharacterIds,
+      effectiveCharacterMode,
+      chainLastFrame,
+      draftPlan,
+      narrationEnabled,
+      voiceLanguage,
+      voiceId,
+      effectiveVoiceProvider,
+      selectedPremiumVoice?.id,
+      premiumVoiceId,
+      voiceSpeed,
+      captionsEnabled,
+      captionPreset,
+      captionFont,
+    ],
+  );
+
+  const autosave = useDraftAutosave({
+    userId,
+    kind: 'video',
+    initialDraftId: reconciledSeed.draftId,
+    initialUpdatedAt: reconciledSeed.updatedAt,
+    step: 1,
+    payload: draftSnapshotPayload as unknown as Record<string, unknown>,
+    title: editedTitle.trim() || undefined,
+    promptSlots: [{ slot: 'prompt', text: prompt }],
+    disabled: isDetailMode || generating,
+    onDraftIdAssigned,
+    onDraftSaved,
+  });
+
+  const draftSaveStatusLabel =
+    autosave.saveStatus === 'saving'
+      ? t('drafts.statusSaving')
+      : autosave.saveStatus === 'offline'
+        ? t('drafts.statusOffline')
+        : autosave.saveStatus === 'saved' || prompt.trim().length > 0
+          ? t('prompt.draftSavedHint')
+          : null;
 
   // Reset deduplication request_id whenever generation inputs change
   useEffect(() => {
@@ -1266,9 +1412,15 @@ export const VideoStudioView: React.FC<{
           captions_enabled: effectiveNarration ? captionsEnabled : false,
           caption_preset: captionPreset,
           caption_font: captionFont,
+          draft_id: autosave.draftId ?? undefined,
         }),
       });
       requestIdRef.current = crypto.randomUUID();
+      const convertedDraftId = autosave.draftId;
+      autosave.markClearedOrConverted(true);
+      if (convertedDraftId) {
+        onDraftConverted?.(convertedDraftId);
+      }
       onBalanceChange(res.balance);
       onCreated?.(res.projectId, res.balance);
     } catch (err) {
@@ -2698,9 +2850,31 @@ export const VideoStudioView: React.FC<{
           >
             {storyMode ? t('video.storyPromptLabel') : t('video.promptLabel')}
           </label>
-          <span className="text-xs font-mono tabular-nums text-[#6B6560] dark:text-[#B0A8A2]">
-            {t('video.promptCounter', { count: prompt.length, max: MAX_VIDEO_PROMPT_CHARS })}
-          </span>
+          <div className="flex items-center gap-3">
+            {draftSaveStatusLabel && (
+              <span className="text-[11px] font-medium text-[#6B6560] dark:text-[#B0A8A2]">
+                {draftSaveStatusLabel}
+              </span>
+            )}
+            {prompt.length > 0 && (
+              <button
+                type="button"
+                aria-label={t('prompt.clearPromptAria')}
+                onClick={() => {
+                  setPrompt('');
+                  if (userId) {
+                    clearLocalPrompt(userId, 'video', 'prompt');
+                  }
+                }}
+                className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+              >
+                {t('prompt.clearPrompt')}
+              </button>
+            )}
+            <span className="text-xs font-mono tabular-nums text-[#6B6560] dark:text-[#B0A8A2]">
+              {t('video.promptCounter', { count: prompt.length, max: MAX_VIDEO_PROMPT_CHARS })}
+            </span>
+          </div>
         </div>
 
         <TextArea

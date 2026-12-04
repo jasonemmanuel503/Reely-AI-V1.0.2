@@ -1972,6 +1972,7 @@ const NUMERIC_SETTING_BOUNDS: Record<
   lipsync_max_clip_seconds: { min: 3, max: 30, integer: true, label: 'Lip-sync max clip (s)' },
   free_grant_amount: { min: 0, max: 100000, integer: true, label: 'Free grant amount' },
   topup_expiry_days: { min: 1, max: 3650, integer: true, label: 'Top-up expiry days' },
+  draft_retention_days: { min: 1, max: 3650, integer: true, label: 'Untouched draft retention (days)' },
   daily_cost_alert_usd: { min: 0, max: 100000, label: 'Daily cost alert (USD)' },
   api_cost_image_usd: { min: 0, max: 100, label: 'Image unit cost (USD)' },
   api_cost_tts_per_1k_chars_usd: { min: 0, max: 100, label: 'TTS unit cost (USD/1k chars)' },

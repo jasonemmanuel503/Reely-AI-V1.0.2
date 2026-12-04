@@ -445,6 +445,7 @@ export async function deleteAllUserSupabaseData(userId: string): Promise<void> {
 
   await supabase.from('uploads').delete().eq('user_id', userId);
   await supabase.from('music_tracks').delete().eq('user_id', userId).eq('source', 'user');
+  await supabase.from('creation_drafts').delete().eq('user_id', userId);
   await supabase.from('wizard_drafts').delete().eq('user_id', userId);
   await supabase.from('flow_sessions').delete().eq('user_id', userId);
 }

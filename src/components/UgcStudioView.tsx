@@ -26,10 +26,17 @@ import {
   Volume2,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
+import {
+  clearLocalPrompt,
+  loadLocalDraftSnapshot,
+  loadLocalPrompt,
+  useDraftAutosave,
+} from '../lib/draftPersistence.ts';
 import { t } from '../lib/i18n.ts';
 import { getAccountTier, VIDEO_TIERS, type VideoTier } from '../shared/videoPricing.ts';
 import type {
   AddonsCatalogConfig,
+  CreationDraft,
   CreditBalance,
   Language,
   MusicTrack,
@@ -94,6 +101,13 @@ interface HydratedAdResponse {
 }
 
 export interface UgcStudioViewProps {
+  userId?: string;
+  draftId?: string | null;
+  initialDraftPayload?: Record<string, unknown> | null;
+  draftUpdatedAt?: string | null;
+  onDraftIdAssigned?: (draftId: string) => void;
+  onDraftSaved?: (draft: CreationDraft) => void;
+  onDraftConverted?: (draftId: string) => void;
   initialAdId?: string | null;
   ugcCatalog?: UgcPublicCatalog;
   ugcAccessible: boolean;
@@ -130,6 +144,13 @@ function makeRequestId(prefix: string): string {
 }
 
 export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
+  userId = '',
+  draftId = null,
+  initialDraftPayload = null,
+  draftUpdatedAt = null,
+  onDraftIdAssigned,
+  onDraftSaved,
+  onDraftConverted,
   initialAdId = null,
   ugcCatalog,
   ugcAccessible,
@@ -145,6 +166,51 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
 }) => {
   const isPaid = getAccountTier(balance) === 'paid';
 
+  const reconciledSeed = useMemo(() => {
+    const localSnap = userId ? loadLocalDraftSnapshot(userId, 'ugc', draftId) : null;
+    const srvTs = draftUpdatedAt ? Date.parse(draftUpdatedAt) : 0;
+    const localTs = localSnap?.updated_at ? Date.parse(localSnap.updated_at) : 0;
+    const useLocal = Boolean(localSnap && (!initialDraftPayload || localTs > srvTs));
+    const base: Record<string, unknown> = useLocal
+      ? (localSnap?.payload ?? {})
+      : (initialDraftPayload ?? localSnap?.payload ?? {});
+    const chosenTs = Math.max(srvTs || 0, localTs || 0);
+
+    const resolvePromptField = (slot: string, key: string): string => {
+      const fromBase = typeof base[key] === 'string' ? (base[key] as string) : '';
+      const lp = userId ? loadLocalPrompt(userId, 'ugc', slot) : null;
+      if (lp && (Date.parse(lp.updated_at) >= chosenTs || !fromBase)) {
+        return lp.text;
+      }
+      return fromBase;
+    };
+
+    return {
+      base,
+      useLocal,
+      adId: !initialAdId && typeof base.adId === 'string' && base.adId ? base.adId : null,
+      step:
+        typeof base.step === 'number'
+          ? Math.max(1, Math.min(9, Math.round(base.step)))
+          : useLocal && localSnap
+            ? localSnap.step
+            : 1,
+      productName: resolvePromptField('productName', 'productName'),
+      fullVoiceover: resolvePromptField('voiceover', 'fullVoiceover'),
+      adCopyPrimary: resolvePromptField('adCopy', 'adCopyPrimary'),
+      draftId:
+        draftId ??
+        localSnap?.id ??
+        (userId ? loadLocalPrompt(userId, 'ugc', 'productName')?.draftId ?? null : null),
+      updatedAt: draftUpdatedAt ?? localSnap?.updated_at ?? null,
+    };
+  }, []);
+  const sb = reconciledSeed.base;
+  const preserveLocalBriefOnceRef = useRef(
+    Boolean(reconciledSeed.adId && (reconciledSeed.useLocal || reconciledSeed.productName || reconciledSeed.fullVoiceover)),
+  );
+  const initialLoadAdId = initialAdId ?? reconciledSeed.adId;
+
   // List & active ad state
   const [recentAds, setRecentAds] = useState<UgcListItem[]>([]);
   const [showDraftsDrawer, setShowDraftsDrawer] = useState(false);
@@ -152,37 +218,59 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
   const [assets, setAssets] = useState<HydratedAsset[]>([]);
   const [brandKit, setBrandKit] = useState<(UgcBrandKitRecord & { logo_url?: string | null }) | null>(null);
   const [jobState, setJobState] = useState<HydratedAdResponse['job']>(null);
-  const [loadingAd, setLoadingAd] = useState(Boolean(initialAdId));
+  const [loadingAd, setLoadingAd] = useState(Boolean(initialLoadAdId));
 
   // Stepper state
-  const [step, setStep] = useState<number>(1);
-  const [selectedCategory, setSelectedCategory] = useState<UgcCategoryId>('fashion_shoes');
-  const [selectedLanguage, setSelectedLanguage] = useState<string>('en');
-  const [selectedAdType, setSelectedAdType] = useState<UgcAdType>('product_showcase');
+  const [step, setStep] = useState<number>(() => reconciledSeed.step);
+  const [selectedCategory, setSelectedCategory] = useState<UgcCategoryId>(() =>
+    typeof sb.category === 'string' ? (sb.category as UgcCategoryId) : 'fashion_shoes',
+  );
+  const [selectedLanguage, setSelectedLanguage] = useState<string>(() =>
+    typeof sb.language === 'string' && sb.language ? sb.language : 'en',
+  );
+  const [selectedAdType, setSelectedAdType] = useState<UgcAdType>(() =>
+    sb.adType === 'product_showcase' ? 'product_showcase' : 'product_showcase',
+  );
 
   // Step 4: Product details & photos
-  const [productName, setProductName] = useState('');
-  const [claim1, setClaim1] = useState('');
-  const [claim2, setClaim2] = useState('');
-  const [claim3, setClaim3] = useState('');
-  const [priceText, setPriceText] = useState('');
-  const [offerText, setOfferText] = useState('');
-  const [contactText, setContactText] = useState('');
-  const [ctaText, setCtaText] = useState('');
-  const [primaryColor, setPrimaryColor] = useState('#111827');
-  const [secondaryColor, setSecondaryColor] = useState('#F59E0B');
-  const [rightsConfirmed, setRightsConfirmed] = useState(false);
+  const [productName, setProductName] = useState(() => reconciledSeed.productName);
+  const [claim1, setClaim1] = useState(() => (typeof sb.claim1 === 'string' ? sb.claim1 : ''));
+  const [claim2, setClaim2] = useState(() => (typeof sb.claim2 === 'string' ? sb.claim2 : ''));
+  const [claim3, setClaim3] = useState(() => (typeof sb.claim3 === 'string' ? sb.claim3 : ''));
+  const [priceText, setPriceText] = useState(() => (typeof sb.priceText === 'string' ? sb.priceText : ''));
+  const [offerText, setOfferText] = useState(() => (typeof sb.offerText === 'string' ? sb.offerText : ''));
+  const [contactText, setContactText] = useState(() => (typeof sb.contactText === 'string' ? sb.contactText : ''));
+  const [ctaText, setCtaText] = useState(() => (typeof sb.ctaText === 'string' ? sb.ctaText : ''));
+  const [primaryColor, setPrimaryColor] = useState(() =>
+    typeof sb.primaryColor === 'string' ? sb.primaryColor : '#111827',
+  );
+  const [secondaryColor, setSecondaryColor] = useState(() =>
+    typeof sb.secondaryColor === 'string' ? sb.secondaryColor : '#F59E0B',
+  );
+  const [rightsConfirmed, setRightsConfirmed] = useState(() => Boolean(sb.rightsConfirmed));
   const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
   const [uploadPct, setUploadPct] = useState(0);
   const [moderationWarning, setModerationWarning] = useState<UgcModerationResult | null>(null);
 
   // Step 5: Editable Product Sheet + Concepts + Script/Copy
   const [sheetDraft, setSheetDraft] = useState<UgcProductSheet | null>(null);
-  const [lighting, setLighting] = useState<UgcLightingOption>('clean_studio');
-  const [durationSeconds, setDurationSeconds] = useState<UgcDurationOption>(15);
-  const [selectedConceptIdx, setSelectedConceptIdx] = useState<number>(0);
-  const [scriptDraft, setScriptDraft] = useState<Partial<UgcScriptData>>({});
-  const [adCopyDraft, setAdCopyDraft] = useState<Partial<UgcAdCopyData>>({});
+  const [lighting, setLighting] = useState<UgcLightingOption>(() =>
+    typeof sb.lighting === 'string' ? (sb.lighting as UgcLightingOption) : 'clean_studio',
+  );
+  const [durationSeconds, setDurationSeconds] = useState<UgcDurationOption>(() =>
+    sb.durationSeconds === 20 || sb.durationSeconds === 30 ? sb.durationSeconds : 15,
+  );
+  const [selectedConceptIdx, setSelectedConceptIdx] = useState<number>(() =>
+    typeof sb.selectedConceptIdx === 'number' ? sb.selectedConceptIdx : 0,
+  );
+  const [scriptDraft, setScriptDraft] = useState<Partial<UgcScriptData>>(() => ({
+    title: typeof sb.scriptTitle === 'string' ? sb.scriptTitle : undefined,
+    full_voiceover: reconciledSeed.fullVoiceover || undefined,
+  }));
+  const [adCopyDraft, setAdCopyDraft] = useState<Partial<UgcAdCopyData>>(() => ({
+    headline: typeof sb.adCopyHeadline === 'string' ? sb.adCopyHeadline : undefined,
+    primary_text: reconciledSeed.adCopyPrimary || undefined,
+  }));
   const [shotsDraft, setShotsDraft] = useState<UgcShotPlanItem[]>([]);
 
   // Step 6: Keyframe prompt edit modal
@@ -192,18 +280,30 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
 
   // Step 7: Sound (voice + ad-safe music + SFX)
-  const [voiceId, setVoiceId] = useState<string>(voices[0]?.id ?? 'en_warm_f');
-  const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>('gemini');
-  const [premiumVoiceId, setPremiumVoiceId] = useState<string | null>(null);
-  const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
-  const [musicTrackId, setMusicTrackId] = useState<string | null>(null);
-  const [sfxEnabled, setSfxEnabled] = useState<boolean>(false);
+  const [voiceId, setVoiceId] = useState<string>(() =>
+    typeof sb.voiceId === 'string' && sb.voiceId ? sb.voiceId : voices[0]?.id ?? 'en_warm_f',
+  );
+  const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>(() =>
+    sb.voiceProvider === 'eleven_v3' ? 'eleven_v3' : 'gemini',
+  );
+  const [premiumVoiceId, setPremiumVoiceId] = useState<string | null>(() =>
+    typeof sb.premiumVoiceId === 'string' ? sb.premiumVoiceId : null,
+  );
+  const [voiceSpeed, setVoiceSpeed] = useState<number>(() =>
+    typeof sb.voiceSpeed === 'number' ? sb.voiceSpeed : 1.0,
+  );
+  const [musicTrackId, setMusicTrackId] = useState<string | null>(() =>
+    typeof sb.musicTrackId === 'string' ? sb.musicTrackId : null,
+  );
+  const [sfxEnabled, setSfxEnabled] = useState<boolean>(() => Boolean(sb.sfxEnabled));
   const [musicSuggestions, setMusicSuggestions] = useState<MusicTrack[]>([]);
   const [musicNotice, setMusicNotice] = useState<string | null>(null);
   const [musicLoading, setMusicLoading] = useState(false);
 
   // Step 8: Tier + Live Quote
-  const [tier, setTier] = useState<VideoTier>('standard');
+  const [tier, setTier] = useState<VideoTier>(() =>
+    sb.tier === 'lite' || sb.tier === 'pro' ? sb.tier : 'standard',
+  );
   const [liveQuote, setLiveQuote] = useState<UgcQuoteBreakdown | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
 
@@ -224,52 +324,73 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
   const hydrateFromPayload = useCallback(
     (res: HydratedAdResponse, syncStep = false) => {
       const nextAd = res.ad;
+      const keepLocal = preserveLocalBriefOnceRef.current;
+      preserveLocalBriefOnceRef.current = false;
+
       setAd(nextAd);
       setAssets(res.assets ?? []);
       setJobState(res.job ?? null);
-      if (res.brand_kit) {
+      if (res.brand_kit && !keepLocal) {
         setBrandKit(res.brand_kit);
         if (res.brand_kit.primary_color) setPrimaryColor(res.brand_kit.primary_color);
         if (res.brand_kit.secondary_color) setSecondaryColor(res.brand_kit.secondary_color);
+      } else if (res.brand_kit) {
+        setBrandKit(res.brand_kit);
       }
-      if (nextAd.category) setSelectedCategory(nextAd.category as UgcCategoryId);
-      if (nextAd.language) setSelectedLanguage(nextAd.language);
-      setLighting(nextAd.lighting ?? 'clean_studio');
-      setDurationSeconds(([15, 20, 30].includes(nextAd.duration_seconds) ? nextAd.duration_seconds : 15) as UgcDurationOption);
-      setTier(nextAd.tier ?? 'standard');
-      setSelectedConceptIdx(nextAd.selected_concept ?? 0);
-      if (nextAd.rights_confirmed_at) setRightsConfirmed(true);
+      if (!keepLocal) {
+        if (nextAd.category) setSelectedCategory(nextAd.category as UgcCategoryId);
+        if (nextAd.language) setSelectedLanguage(nextAd.language);
+        setLighting(nextAd.lighting ?? 'clean_studio');
+        setDurationSeconds(([15, 20, 30].includes(nextAd.duration_seconds) ? nextAd.duration_seconds : 15) as UgcDurationOption);
+        setTier(nextAd.tier ?? 'standard');
+        setSelectedConceptIdx(nextAd.selected_concept ?? 0);
+        if (nextAd.rights_confirmed_at) setRightsConfirmed(true);
 
-      if (nextAd.brief) {
-        setProductName(nextAd.brief.product_name ?? '');
-        const claims = nextAd.brief.key_claims ?? [];
-        setClaim1(claims[0] ?? '');
-        setClaim2(claims[1] ?? '');
-        setClaim3(claims[2] ?? '');
-        setPriceText(nextAd.brief.price_text ?? '');
-        setOfferText(nextAd.brief.offer_text ?? '');
-        setContactText(nextAd.brief.contact_text ?? '');
-        setCtaText(nextAd.brief.cta_text ?? '');
+        if (nextAd.brief) {
+          setProductName(nextAd.brief.product_name ?? '');
+          const claims = nextAd.brief.key_claims ?? [];
+          setClaim1(claims[0] ?? '');
+          setClaim2(claims[1] ?? '');
+          setClaim3(claims[2] ?? '');
+          setPriceText(nextAd.brief.price_text ?? '');
+          setOfferText(nextAd.brief.offer_text ?? '');
+          setContactText(nextAd.brief.contact_text ?? '');
+          setCtaText(nextAd.brief.cta_text ?? '');
+        }
+        if (nextAd.script) {
+          setScriptDraft(nextAd.script as Partial<UgcScriptData>);
+        }
+        if (nextAd.ad_copy) {
+          setAdCopyDraft(nextAd.ad_copy as Partial<UgcAdCopyData>);
+        }
+        if (nextAd.audio_config) {
+          setVoiceId(nextAd.audio_config.voice_id || voices[0]?.id || 'en_warm_f');
+          setVoiceProvider(nextAd.audio_config.voice_provider || 'gemini');
+          setPremiumVoiceId(nextAd.audio_config.premium_voice_id ?? null);
+          setVoiceSpeed(nextAd.audio_config.voice_speed ?? 1.0);
+          setMusicTrackId(nextAd.audio_config.music_track_id ?? null);
+          setSfxEnabled(Boolean(nextAd.audio_config.sfx_enabled));
+        }
+      } else {
+        if (nextAd.script) {
+          setScriptDraft((prev) => ({
+            ...(nextAd.script as Partial<UgcScriptData>),
+            ...(prev.title ? { title: prev.title } : {}),
+            ...(prev.full_voiceover ? { full_voiceover: prev.full_voiceover } : {}),
+          }));
+        }
+        if (nextAd.ad_copy) {
+          setAdCopyDraft((prev) => ({
+            ...(nextAd.ad_copy as Partial<UgcAdCopyData>),
+            ...(prev.headline ? { headline: prev.headline } : {}),
+            ...(prev.primary_text ? { primary_text: prev.primary_text } : {}),
+          }));
+        }
       }
       if (nextAd.product_sheet) {
         setSheetDraft(nextAd.product_sheet);
       }
-      if (nextAd.script) {
-        setScriptDraft(nextAd.script as Partial<UgcScriptData>);
-      }
-      if (nextAd.ad_copy) {
-        setAdCopyDraft(nextAd.ad_copy as Partial<UgcAdCopyData>);
-      }
       setShotsDraft((nextAd.shots ?? []) as UgcShotPlanItem[]);
-
-      if (nextAd.audio_config) {
-        setVoiceId(nextAd.audio_config.voice_id || voices[0]?.id || 'en_warm_f');
-        setVoiceProvider(nextAd.audio_config.voice_provider || 'gemini');
-        setPremiumVoiceId(nextAd.audio_config.premium_voice_id ?? null);
-        setVoiceSpeed(nextAd.audio_config.voice_speed ?? 1.0);
-        setMusicTrackId(nextAd.audio_config.music_track_id ?? null);
-        setSfxEnabled(Boolean(nextAd.audio_config.sfx_enabled));
-      }
 
       if (syncStep) {
         setStep(inferInitialStepFromAd(nextAd));
@@ -306,10 +427,10 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
 
   useEffect(() => {
     void loadRecentAds();
-    if (initialAdId && initialAdId !== ad?.id && initialAdId !== ad?.project_id) {
-      void loadAdById(initialAdId);
+    if (initialLoadAdId && initialLoadAdId !== ad?.id && initialLoadAdId !== ad?.project_id) {
+      void loadAdById(initialLoadAdId);
     }
-  }, [initialAdId, ad?.id, ad?.project_id, loadAdById, loadRecentAds]);
+  }, [initialLoadAdId, ad?.id, ad?.project_id, loadAdById, loadRecentAds]);
 
   // Poll live job state while producing
   useEffect(() => {
@@ -414,6 +535,102 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
     () => assets.find((a) => a.kind === 'logo') ?? null,
     [assets],
   );
+
+  const ugcDraftPayload = useMemo(
+    () => ({
+      adId: ad?.id ?? null,
+      step,
+      category: selectedCategory,
+      language: selectedLanguage,
+      adType: selectedAdType,
+      productName,
+      claim1,
+      claim2,
+      claim3,
+      priceText,
+      offerText,
+      contactText,
+      ctaText,
+      primaryColor,
+      secondaryColor,
+      rightsConfirmed,
+      lighting,
+      durationSeconds,
+      selectedConceptIdx,
+      scriptTitle: scriptDraft.title ?? '',
+      fullVoiceover: scriptDraft.full_voiceover ?? '',
+      adCopyHeadline: adCopyDraft.headline ?? '',
+      adCopyPrimary: adCopyDraft.primary_text ?? '',
+      voiceId,
+      voiceProvider,
+      premiumVoiceId,
+      voiceSpeed,
+      musicTrackId,
+      sfxEnabled,
+      tier,
+    }),
+    [
+      ad?.id,
+      step,
+      selectedCategory,
+      selectedLanguage,
+      selectedAdType,
+      productName,
+      claim1,
+      claim2,
+      claim3,
+      priceText,
+      offerText,
+      contactText,
+      ctaText,
+      primaryColor,
+      secondaryColor,
+      rightsConfirmed,
+      lighting,
+      durationSeconds,
+      selectedConceptIdx,
+      scriptDraft.title,
+      scriptDraft.full_voiceover,
+      adCopyDraft.headline,
+      adCopyDraft.primary_text,
+      voiceId,
+      voiceProvider,
+      premiumVoiceId,
+      voiceSpeed,
+      musicTrackId,
+      sfxEnabled,
+      tier,
+    ],
+  );
+
+  const autosave = useDraftAutosave({
+    userId,
+    kind: 'ugc',
+    initialDraftId: reconciledSeed.draftId,
+    initialUpdatedAt: reconciledSeed.updatedAt,
+    step,
+    payload: ugcDraftPayload,
+    title: productName.trim() || scriptDraft.title?.trim() || undefined,
+    promptSlots: [
+      { slot: 'productName', text: productName },
+      { slot: 'voiceover', text: scriptDraft.full_voiceover ?? '' },
+      { slot: 'adCopy', text: adCopyDraft.primary_text ?? '' },
+    ],
+    disabled: !ugcAccessible || !isPaid || busyAction === 'produce' || ad?.stage === 'done',
+    onDraftIdAssigned,
+    onDraftSaved,
+  });
+
+  const draftSaveStatusLabel =
+    autosave.saveStatus === 'saving'
+      ? t('drafts.statusSaving')
+      : autosave.saveStatus === 'offline'
+        ? t('drafts.statusOffline')
+        : autosave.saveStatus === 'saved' ||
+            productName.trim().length > 0 ||
+            step > 1
+          ? t('prompt.draftSavedHint')
+          : null;
 
   const handleStartNewAd = () => {
     setAd(null);
@@ -845,9 +1062,16 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
             voice_speed: voiceSpeed,
             music_track_id: musicTrackId,
             sfx_enabled: sfxEnabled,
+            draft_id: autosave.draftId ?? undefined,
           }),
         },
       );
+      const convertedDraftId = autosave.draftId;
+      autosave.markClearedOrConverted(true);
+      if (convertedDraftId) {
+        onDraftConverted?.(convertedDraftId);
+      }
+      autosave.resetForNextDraft();
       hydrateFromPayload(res, false);
       void onBalanceRefresh?.();
       void onProjectsRefresh?.();
@@ -1058,6 +1282,11 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {draftSaveStatusLabel && (
+            <span className="text-[11px] font-medium text-[#6B6560] dark:text-[#B0A8A2] mr-1">
+              {draftSaveStatusLabel}
+            </span>
+          )}
           {recentAds.length > 0 && (
             <SecondaryButton onClick={() => setShowDraftsDrawer((prev) => !prev)}>
               <Film className="w-4 h-4" />
@@ -1523,6 +1752,27 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
           </div>
 
           {/* Product Details Form */}
+          <div className="flex items-center justify-end">
+            {(productName || priceText || contactText || offerText || claim1 || claim2 || claim3) && (
+              <button
+                type="button"
+                aria-label={t('prompt.clearPromptAria')}
+                onClick={() => {
+                  setProductName('');
+                  setPriceText('');
+                  setContactText('');
+                  setOfferText('');
+                  setClaim1('');
+                  setClaim2('');
+                  setClaim3('');
+                  if (userId) clearLocalPrompt(userId, 'ugc', 'productName');
+                }}
+                className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+              >
+                {t('prompt.clearPrompt')}
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <TextInput
               id="ugc-product-name"
@@ -1925,19 +2175,63 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
                 />
               </div>
 
-              <TextArea
-                id="ugc-script-vo"
-                label={t('ugc.fullVoiceoverLabel')}
-                value={scriptDraft.full_voiceover ?? ''}
-                onChange={(e) => setScriptDraft((p) => ({ ...p, full_voiceover: e.target.value }))}
-              />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="ugc-script-vo"
+                    className="text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]"
+                  >
+                    {t('ugc.fullVoiceoverLabel')}
+                  </label>
+                  {Boolean(scriptDraft.full_voiceover) && (
+                    <button
+                      type="button"
+                      aria-label={t('prompt.clearPromptAria')}
+                      onClick={() => {
+                        setScriptDraft((p) => ({ ...p, full_voiceover: '' }));
+                        if (userId) clearLocalPrompt(userId, 'ugc', 'voiceover');
+                      }}
+                      className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+                    >
+                      {t('prompt.clearPrompt')}
+                    </button>
+                  )}
+                </div>
+                <TextArea
+                  id="ugc-script-vo"
+                  value={scriptDraft.full_voiceover ?? ''}
+                  onChange={(e) => setScriptDraft((p) => ({ ...p, full_voiceover: e.target.value }))}
+                />
+              </div>
 
-              <TextArea
-                id="ugc-copy-primary"
-                label={t('ugc.adCopyPrimaryLabel')}
-                value={adCopyDraft.primary_text ?? ''}
-                onChange={(e) => setAdCopyDraft((p) => ({ ...p, primary_text: e.target.value }))}
-              />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="ugc-copy-primary"
+                    className="text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]"
+                  >
+                    {t('ugc.adCopyPrimaryLabel')}
+                  </label>
+                  {Boolean(adCopyDraft.primary_text) && (
+                    <button
+                      type="button"
+                      aria-label={t('prompt.clearPromptAria')}
+                      onClick={() => {
+                        setAdCopyDraft((p) => ({ ...p, primary_text: '' }));
+                        if (userId) clearLocalPrompt(userId, 'ugc', 'adCopy');
+                      }}
+                      className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] underline underline-offset-2"
+                    >
+                      {t('prompt.clearPrompt')}
+                    </button>
+                  )}
+                </div>
+                <TextArea
+                  id="ugc-copy-primary"
+                  value={adCopyDraft.primary_text ?? ''}
+                  onChange={(e) => setAdCopyDraft((p) => ({ ...p, primary_text: e.target.value }))}
+                />
+              </div>
 
               <div className="space-y-3">
                 <p className="text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6] tabular-nums">

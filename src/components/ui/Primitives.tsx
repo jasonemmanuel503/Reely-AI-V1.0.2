@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { placeCaretAtEnd } from '../../lib/draftPersistence.ts';
 import { t } from '../../lib/i18n.ts';
 
 export const PrimaryButton: React.FC<
@@ -126,6 +127,13 @@ export const TextArea: React.FC<TextAreaProps> = ({
   useLayoutEffect(() => {
     syncHeight();
   }, [syncHeight, value]);
+
+  useEffect(() => {
+    const el = innerRef.current;
+    if (el && el.value) {
+      placeCaretAtEnd(el);
+    }
+  }, []);
 
   useEffect(() => {
     if (!autoGrow || SUPPORTS_FIELD_SIZING || typeof ResizeObserver === 'undefined') return;

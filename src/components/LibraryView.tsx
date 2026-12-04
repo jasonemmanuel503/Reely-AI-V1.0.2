@@ -3,18 +3,30 @@ import {
   AlertCircle,
   CheckCircle2,
   Copy,
+  FileEdit,
   Film,
   FolderUp,
+  Megaphone,
   Pencil,
   RefreshCw,
   Trash2,
+  User,
   UserPlus,
   Users,
+  Video,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { t } from '../lib/i18n.ts';
 import { formatDurationSeconds } from '../shared/credits.ts';
-import type { CharacterItem, ProjectItem, StyleItem, UploadItem } from '../shared/types.ts';
+import { deriveDraftTitle, getTotalStepsForDraftKind } from '../shared/drafts.ts';
+import type {
+  CharacterItem,
+  CreationDraft,
+  DraftKind,
+  ProjectItem,
+  StyleItem,
+  UploadItem,
+} from '../shared/types.ts';
 import { MediaUploader } from './MediaUploader.tsx';
 import {
   EmptyState,
@@ -28,24 +40,63 @@ import {
 
 type CharacterModalMode = 'create' | 'edit' | 'view_preset';
 
+function formatRelativeTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.round((ts - Date.now()) / 1000);
+  const abs = Math.abs(diffSec);
+  try {
+    const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+    if (abs < 60) return rtf.format(diffSec, 'second');
+    if (abs < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
+    if (abs < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
+    if (abs < 86400 * 30) return rtf.format(Math.round(diffSec / 86400), 'day');
+  } catch {
+    // Fallback below
+  }
+  return new Date(ts).toLocaleDateString();
+}
+
+function getDraftKindLabel(kind: DraftKind): string {
+  switch (kind) {
+    case 'video':
+      return t('drafts.kindVideo');
+    case 'avatar':
+      return t('drafts.kindAvatar');
+    case 'ugc':
+      return t('drafts.kindUgc');
+    case 'reel':
+    default:
+      return t('drafts.kindReel');
+  }
+}
+
 export const LibraryView: React.FC<{
   projects: ProjectItem[];
+  drafts?: CreationDraft[];
+  draftRetentionDays?: number;
   characters: CharacterItem[];
   styles: StyleItem[];
   onOpenProject: (p: ProjectItem) => void;
+  onResumeDraft?: (draft: CreationDraft) => void;
+  onDeleteDraft?: (draft: CreationDraft) => Promise<void> | void;
   onRefreshProjects: () => void;
   onCharactersChanged: () => Promise<void> | void;
   onStartCreate: () => void;
 }> = ({
   projects,
+  drafts = [],
+  draftRetentionDays = 90,
   characters,
   styles,
   onOpenProject,
+  onResumeDraft,
+  onDeleteDraft,
   onRefreshProjects,
   onCharactersChanged,
   onStartCreate,
 }) => {
-  const [tab, setTab] = useState<'reels' | 'characters' | 'uploads'>('reels');
+  const [tab, setTab] = useState<'reels' | 'drafts' | 'characters' | 'uploads'>('reels');
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'creating' | 'stopped_partial' | 'failed'>('all');
   const [styleFilter, setStyleFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -53,7 +104,12 @@ export const LibraryView: React.FC<{
   const [rightsChecked, setRightsChecked] = useState(false);
   const [trainingConsent, setTrainingConsent] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [confirmOverwriteProjectId, setConfirmOverwriteProjectId] = useState<string | null>(null);
+  const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<string | null>(null);
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
+  const [confirmDeleteDraftId, setConfirmDeleteDraftId] = useState<string | null>(null);
+  const [deletingDraftId, setDeletingDraftId] = useState<string | null>(null);
 
   // Character CRUD modal state
   const [charModalOpen, setCharModalOpen] = useState(false);
@@ -244,23 +300,83 @@ export const LibraryView: React.FC<{
     }
   };
 
+  const handleDeleteProject = async (proj: ProjectItem) => {
+    if (proj.status === 'creating') {
+      setActionError(t('reel.deleteWhileCreatingError'));
+      return;
+    }
+    setActionError(null);
+    setActionNotice(null);
+    setDeletingProjectId(proj.id);
+    try {
+      await apiFetch(`/api/projects/${encodeURIComponent(proj.id)}`, { method: 'DELETE' });
+      setConfirmDeleteProjectId(null);
+      setActionNotice(t('reel.projectDeleted'));
+      onRefreshProjects();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? t(err.errorKey) : t('errors.networkError'));
+    } finally {
+      setDeletingProjectId(null);
+    }
+  };
+
+  const handleDeleteDraftItem = async (draft: CreationDraft) => {
+    if (!onDeleteDraft) return;
+    setActionError(null);
+    setActionNotice(null);
+    setDeletingDraftId(draft.id);
+    try {
+      await onDeleteDraft(draft);
+      setConfirmDeleteDraftId(null);
+      setActionNotice(t('library.draftDeleted'));
+    } catch (err) {
+      setActionError(err instanceof ApiError ? t(err.errorKey) : t('errors.networkError'));
+    } finally {
+      setDeletingDraftId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="font-display text-2xl font-bold text-[#1C1917] dark:text-[#FAF8F6]">{t('library.title')}</h1>
-        <SegmentedControl<'reels' | 'characters' | 'uploads'>
+        <SegmentedControl<'reels' | 'drafts' | 'characters' | 'uploads'>
           value={tab}
           onChange={(next) => {
             setActionError(null);
+            setActionNotice(null);
             setTab(next);
           }}
           options={[
             { value: 'reels', label: t('library.tabReels') },
+            {
+              value: 'drafts',
+              label: drafts.length > 0 ? `${t('library.tabDrafts')} (${drafts.length})` : t('library.tabDrafts'),
+            },
             { value: 'characters', label: t('library.tabCharacters') },
             { value: 'uploads', label: t('library.tabUploads') },
           ]}
         />
       </div>
+
+      {actionNotice && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-[#16A34A]/10 dark:bg-[#16A34A]/15 text-[#15803D] dark:text-[#4ADE80] text-sm font-medium flex items-center justify-between gap-3"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {actionNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            className="text-xs font-semibold underline"
+          >
+            {t('common.dismiss')}
+          </button>
+        </div>
+      )}
 
       {actionError && (
         <div
@@ -376,9 +492,9 @@ export const LibraryView: React.FC<{
                         </p>
                       </div>
                     </button>
-                    {(proj.status === 'failed' ||
-                      (proj.project_kind === 'video' && proj.status === 'stopped_partial')) && (
-                      <div className="px-3.5 pb-3.5">
+                    <div className="px-3.5 pb-3.5 space-y-2">
+                      {(proj.status === 'failed' ||
+                        (proj.project_kind === 'video' && proj.status === 'stopped_partial')) && (
                         <button
                           type="button"
                           onClick={() => void handleRetryProject(proj)}
@@ -391,8 +507,156 @@ export const LibraryView: React.FC<{
                               : t('common.retry')}
                           </span>
                         </button>
+                      )}
+
+                      {confirmDeleteProjectId === proj.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingProjectId === proj.id}
+                            onClick={() => void handleDeleteProject(proj)}
+                            className="flex-1 min-h-[36px] px-2.5 rounded-xl bg-[#DC2626] text-white text-xs font-semibold hover:bg-[#B91C1C] disabled:opacity-60"
+                          >
+                            {t('common.confirm')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProjectId(null)}
+                            className="min-h-[36px] px-2.5 rounded-xl bg-[#FAFAF9] dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] text-xs font-semibold text-[#6B6560] dark:text-[#B0A8A2]"
+                          >
+                            {t('common.cancel')}
+                          </button>
+                        </div>
+                      ) : proj.status === 'creating' ? (
+                        <button
+                          type="button"
+                          disabled
+                          title={t('library.deleteProjectBlockedCreating')}
+                          className="w-full min-h-[36px] px-2.5 rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] text-[11px] font-medium text-[#6B6560]/60 dark:text-[#B0A8A2]/60 flex items-center justify-center gap-1.5 cursor-not-allowed"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('library.deleteProjectBlockedCreating')}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProjectId(proj.id)}
+                          className="w-full min-h-[36px] px-2.5 rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] text-xs font-semibold text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#DC2626] dark:hover:text-[#F87171] hover:border-[#DC2626]/35 flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('library.deleteProjectBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'drafts' && (
+        <div className="space-y-4">
+          <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+            {t('drafts.retentionNote', { days: draftRetentionDays })}
+          </p>
+          {drafts.length === 0 ? (
+            <EmptyState
+              icon={<FileEdit className="w-6 h-6" />}
+              title={t('library.emptyDrafts')}
+              body={t('library.emptyDraftsBody')}
+              action={<PrimaryButton onClick={onStartCreate}>{t('nav.create')}</PrimaryButton>}
+            />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+              {drafts.map((draft) => {
+                const totalSteps = getTotalStepsForDraftKind(draft.kind);
+                const draftTitle = deriveDraftTitle(draft.kind, draft.payload, draft.title);
+                const confirming = confirmDeleteDraftId === draft.id;
+                return (
+                  <div
+                    key={draft.id}
+                    className="rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] overflow-hidden flex flex-col justify-between"
+                  >
+                    <div className="p-4 flex items-start gap-3.5">
+                      <div className="w-14 h-16 rounded-xl bg-[#FAFAF9] dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] overflow-hidden shrink-0 flex items-center justify-center">
+                        {draft.thumbnail_url ? (
+                          <img
+                            src={draft.thumbnail_url}
+                            alt={draftTitle}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : draft.kind === 'video' ? (
+                          <Video className="w-5 h-5 text-[#E5540A]" />
+                        ) : draft.kind === 'avatar' ? (
+                          <User className="w-5 h-5 text-[#E5540A]" />
+                        ) : draft.kind === 'ugc' ? (
+                          <Megaphone className="w-5 h-5 text-[#E5540A]" />
+                        ) : (
+                          <FileEdit className="w-5 h-5 text-[#E5540A]" />
+                        )}
                       </div>
-                    )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-md bg-[#FFF4EC] dark:bg-[#2A1810] text-[#B8420A] dark:text-[#FF8C4C] text-[11px] font-semibold">
+                            {getDraftKindLabel(draft.kind)}
+                          </span>
+                          {totalSteps > 1 && (
+                            <span className="text-[11px] font-medium text-[#6B6560] dark:text-[#B0A8A2]">
+                              {t('drafts.stepLabel', { step: draft.step, total: totalSteps })}
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6] truncate">
+                          {draftTitle}
+                        </p>
+                        <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                          {formatRelativeTime(draft.updated_at)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="px-4 pb-4 flex items-center gap-2">
+                      {onResumeDraft && (
+                        <PrimaryButton
+                          onClick={() => onResumeDraft(draft)}
+                          className="flex-1 min-h-[38px] py-1.5 text-xs"
+                        >
+                          {t('library.resumeDraft')}
+                        </PrimaryButton>
+                      )}
+                      {onDeleteDraft &&
+                        (confirming ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deletingDraftId === draft.id}
+                              onClick={() => void handleDeleteDraftItem(draft)}
+                              className="min-h-[38px] px-3 rounded-xl bg-[#DC2626] text-white text-xs font-semibold hover:bg-[#B91C1C] disabled:opacity-60"
+                            >
+                              {t('common.confirm')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteDraftId(null)}
+                              className="min-h-[38px] px-2.5 rounded-xl bg-[#FAFAF9] dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] text-xs font-semibold text-[#6B6560] dark:text-[#B0A8A2]"
+                            >
+                              {t('common.cancel')}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteDraftId(draft.id)}
+                            aria-label={t('common.delete')}
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] text-[#DC2626] dark:text-[#F87171] hover:bg-[#DC2626]/5 dark:hover:bg-[#DC2626]/15"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ))}
+                    </div>
                   </div>
                 );
               })}

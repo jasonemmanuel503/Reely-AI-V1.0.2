@@ -268,14 +268,12 @@ import {
   deleteAllUserSupabaseData,
   deleteMusicTrackAdmin,
   deleteUserUpload,
-  deleteWizardDraft,
   getCachedVoicePreview,
   getCachedVoicePreviewStrict,
   getFlowSession,
   getLocalReferenceRecord,
   getMusicTrackById,
   getUploadRow,
-  getWizardDraft,
   insertClientError,
   listAllMusicTracksAdmin,
   listMusicTracksForUser,
@@ -288,8 +286,14 @@ import {
   updateFlowSession,
   updateMusicTrackAdMetadataAdmin,
   upsertMusicTrack,
-  upsertWizardDraft,
 } from './server/store/supabaseStore.ts';
+import {
+  deleteLegacyReelDraft,
+  getLegacyReelDraft,
+  markCreationDraftConverted,
+  upsertLegacyReelDraft,
+} from './server/store/creationDraftsStore.ts';
+import { registerDraftRoutes } from './server/routes/drafts.ts';
 import { CURATED_LYRIA_SPECS } from './scripts/generate-music-library.ts';
 import { buildPublicUgcCatalog } from './src/shared/ugcPricing.ts';
 import { listUgcRecipeSummaries } from './server/ugc/recipes/index.ts';
@@ -1266,11 +1270,14 @@ app.patch('/api/flow-sessions/:id', requireAuth, async (req, res) => {
   }
 });
 
-// Autosaved wizard drafts (Supabase)
-app.get('/api/wizard-draft', requireAuth, async (req, res) => {
+// Multi-draft routes (/api/drafts, /api/drafts/:id)
+registerDraftRoutes(app, { requireAuth, rateLimitByUser });
+
+// Legacy single-draft endpoints aliased cleanly to creation_drafts (kind='reel')
+app.get('/api/wizard-draft', requireAuth, rateLimitByUser(60), async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
   try {
-    const draft = await getWizardDraft(user.id);
+    const draft = await getLegacyReelDraft(user.id);
     res.json({ draft });
   } catch (err) {
     console.error('[wizard-draft:get]', err);
@@ -1278,7 +1285,7 @@ app.get('/api/wizard-draft', requireAuth, async (req, res) => {
   }
 });
 
-app.put('/api/wizard-draft', requireAuth, async (req, res) => {
+app.put('/api/wizard-draft', requireAuth, rateLimitByUser(60), async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
   const schema = z.object({
     step: z.number().int().min(1).max(5),
@@ -1288,7 +1295,7 @@ app.put('/api/wizard-draft', requireAuth, async (req, res) => {
   if (!parsed.success) return res.status(400).json({ errorKey: 'pipeline.errorGeneric' });
 
   try {
-    const draft = await upsertWizardDraft({
+    const draft = await upsertLegacyReelDraft({
       userId: user.id,
       step: parsed.data.step,
       payload: parsed.data.payload,
@@ -1300,10 +1307,10 @@ app.put('/api/wizard-draft', requireAuth, async (req, res) => {
   }
 });
 
-app.delete('/api/wizard-draft', requireAuth, async (req, res) => {
+app.delete('/api/wizard-draft', requireAuth, rateLimitByUser(30), async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
   try {
-    await deleteWizardDraft(user.id);
+    await deleteLegacyReelDraft(user.id);
     res.json({ ok: true });
   } catch (err) {
     console.error('[wizard-draft:delete]', err);
@@ -3068,6 +3075,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
   const schema = z.object({
     request_id: z.string().min(8).max(120).optional(),
+    draft_id: z.string().min(1).max(120).optional(),
     title: z.string().max(100).optional(),
     niche_id: z.string().max(80).optional().default(''),
     sub_niche_id: z.string().max(80).optional().default(''),
@@ -3551,8 +3559,16 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
     });
   }
 
-  // Clear autosaved wizard draft once project creation succeeds
-  void deleteWizardDraft(user.id).catch((e) => console.warn('[wizard-draft] clear after create failed:', e));
+  // Mark creation draft converted once project creation succeeds
+  if (d.draft_id) {
+    void markCreationDraftConverted(d.draft_id, user.id).catch((e) =>
+      console.warn('[creation-drafts] convert after reel create failed:', e),
+    );
+  } else {
+    void deleteLegacyReelDraft(user.id).catch((e) =>
+      console.warn('[wizard-draft] clear after create failed:', e),
+    );
+  }
 
   // Run pipeline asynchronously in background
   setImmediate(() => {
@@ -3635,6 +3651,7 @@ app.post('/api/avatar-clips', requireAuth, rateLimit(12), async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
   const schema = z.object({
     request_id: z.string().min(8).max(120).optional(),
+    draft_id: z.string().min(1).max(120).optional(),
     title: z.string().trim().max(100).optional(),
     character_id: z.string().nullable().optional(),
     avatar_upload_id: z.string().min(1).max(80).nullable().optional(),
@@ -3889,6 +3906,11 @@ app.post('/api/avatar-clips', requireAuth, rateLimit(12), async (req, res) => {
   }
 
   if (!outcome.deduplicated) {
+    if (d.draft_id) {
+      void markCreationDraftConverted(d.draft_id, user.id).catch((e) =>
+        console.warn('[creation-drafts] convert after avatar create failed:', e),
+      );
+    }
     setImmediate(() => {
       void runGenerateAvatarClipJob(projectId, jobId);
     });
@@ -4248,6 +4270,7 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
   const schema = z.object({
     request_id: z.string().min(8).max(120).optional(),
+    draft_id: z.string().min(1).max(120).optional(),
     plan_id: z.string().min(1).max(80).optional(),
     title: z.string().trim().max(100).optional(),
     prompt: z.string().trim().max(MAX_VIDEO_PROMPT_CHARS).optional(),
@@ -5035,6 +5058,11 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
   }
 
   if (!outcome.deduplicated) {
+    if (d.draft_id) {
+      void markCreationDraftConverted(d.draft_id, user.id).catch((e) =>
+        console.warn('[creation-drafts] convert after video create failed:', e),
+      );
+    }
     setImmediate(() => {
       void runGenerateVideoJob(projectId, jobId);
     });

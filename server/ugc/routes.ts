@@ -46,6 +46,7 @@ import {
 } from '../store/supabaseStore.ts';
 import { deleteStorageObjects, downloadBufferFromStorage, parseStorageRef } from '../supabase.ts';
 import { safeResolveMediaUrl } from '../store/sqliteStore.ts';
+import { markCreationDraftConverted } from '../store/creationDraftsStore.ts';
 import {
   computeKeyframeBatchReserveCredits,
   generateAllUgcKeyframes,
@@ -1428,6 +1429,7 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       voice_speed: z.number().min(0.75).max(1.3).optional(),
       music_track_id: z.string().trim().nullable().optional(),
       sfx_enabled: z.boolean().optional(),
+      draft_id: z.string().trim().min(1).max(120).optional(),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -1595,6 +1597,10 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
     setImmediate(() => {
       void runGenerateUgcJob(projectId, jobId, deps.pipelineDeps);
     });
+
+    if (parsed.data.draft_id) {
+      void markCreationDraftConverted(parsed.data.draft_id, user.id).catch(() => {});
+    }
 
     const payload = {
       ...(await hydrateUgcAdPayload(updated, user.id)),
