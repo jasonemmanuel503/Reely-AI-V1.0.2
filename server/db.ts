@@ -332,9 +332,22 @@ export function initDatabase() {
       rendered_video_ref TEXT NOT NULL DEFAULT '',
       rendered_aspect_ratio TEXT NOT NULL DEFAULT '',
       rendered_at TEXT,
+      custom_niche_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_niche_suggestions (
+      id TEXT PRIMARY KEY,
+      normalized_name TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      parent_niche_id TEXT,
+      count INTEGER NOT NULL DEFAULT 1,
+      last_idea TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      last_used_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS narration_ingests (
@@ -971,6 +984,9 @@ export function initDatabase() {
   }
   if (!projectColNames.has('voice_provider')) {
     db.exec("ALTER TABLE projects ADD COLUMN voice_provider TEXT NOT NULL DEFAULT 'gemini'");
+  }
+  if (!projectColNames.has('custom_niche_json')) {
+    db.exec('ALTER TABLE projects ADD COLUMN custom_niche_json TEXT');
   }
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_user_request_id ON projects(user_id, request_id) WHERE request_id IS NOT NULL',
@@ -4530,6 +4546,105 @@ export function settleStoppedVideoProjectCredits(params: {
   });
 
   return tx();
+}
+
+export function ensureCustomNicheSuggestionsTable(targetDb: Database.Database = db): void {
+  targetDb.exec(`
+    CREATE TABLE IF NOT EXISTS custom_niche_suggestions (
+      id TEXT PRIMARY KEY,
+      normalized_name TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      parent_niche_id TEXT,
+      count INTEGER NOT NULL DEFAULT 1,
+      last_idea TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      last_used_at TEXT NOT NULL
+    );
+  `);
+}
+
+export function normalizeCustomNicheName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .slice(0, 80);
+}
+
+export function recordAcceptedCustomNicheSuggestion(
+  params: {
+    name: string;
+    description: string;
+    parent_niche_id?: string | null;
+    idea?: string;
+  },
+  targetDb: Database.Database = db,
+): void {
+  const cleanName = params.name.trim().slice(0, 60);
+  const normalizedName = normalizeCustomNicheName(cleanName);
+  if (!normalizedName) return;
+
+  ensureCustomNicheSuggestionsTable(targetDb);
+
+  const cleanDesc = params.description.trim().slice(0, 240);
+  const cleanParent = params.parent_niche_id?.trim() || null;
+  const cleanIdea = (params.idea ?? '').trim().slice(0, 240);
+  const now = new Date().toISOString();
+
+  targetDb
+    .prepare(
+      `INSERT INTO custom_niche_suggestions (
+         id, normalized_name, name, description, parent_niche_id, count, last_idea, created_at, last_used_at
+       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+       ON CONFLICT(normalized_name) DO UPDATE SET
+         name = excluded.name,
+         description = CASE WHEN LENGTH(excluded.description) > 0 THEN excluded.description ELSE custom_niche_suggestions.description END,
+         parent_niche_id = COALESCE(excluded.parent_niche_id, custom_niche_suggestions.parent_niche_id),
+         last_idea = CASE WHEN LENGTH(excluded.last_idea) > 0 THEN excluded.last_idea ELSE custom_niche_suggestions.last_idea END,
+         count = custom_niche_suggestions.count + 1,
+         last_used_at = excluded.last_used_at`,
+    )
+    .run(crypto.randomUUID(), normalizedName, cleanName, cleanDesc, cleanParent, cleanIdea, now, now);
+}
+
+export function listCustomNicheSuggestions(
+  limit = 100,
+  targetDb: Database.Database = db,
+): Array<{
+  id: string;
+  normalized_name: string;
+  name: string;
+  description: string;
+  parent_niche_id: string | null;
+  parent_niche_name: string | null;
+  count: number;
+  last_idea: string;
+  created_at: string;
+  last_used_at: string;
+}> {
+  ensureCustomNicheSuggestionsTable(targetDb);
+  const safeLimit = Math.max(1, Math.min(500, Math.round(limit)));
+  return targetDb
+    .prepare(
+      `SELECT c.*, n.name as parent_niche_name
+       FROM custom_niche_suggestions c
+       LEFT JOIN niches n ON n.id = c.parent_niche_id
+       ORDER BY c.count DESC, c.last_used_at DESC
+       LIMIT ?`,
+    )
+    .all(safeLimit) as Array<{
+    id: string;
+    normalized_name: string;
+    name: string;
+    description: string;
+    parent_niche_id: string | null;
+    parent_niche_name: string | null;
+    count: number;
+    last_idea: string;
+    created_at: string;
+    last_used_at: string;
+  }>;
 }
 
 

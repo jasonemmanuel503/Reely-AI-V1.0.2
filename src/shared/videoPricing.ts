@@ -314,6 +314,7 @@ export interface VideoPricingSettings {
   ugc_analyses_per_user_per_day: number;
   ugc_fallback_refund_pct: number;
   api_cost_video_lite_silent_usd_per_sec: number;
+  niche_match_confidence_threshold: number;
   credit_value_xaf: number;
   usd_to_xaf: number;
 }
@@ -371,6 +372,7 @@ export const DEFAULT_VIDEO_PRICING_SETTINGS: VideoPricingSettings = {
   ugc_analyses_per_user_per_day: 20,
   ugc_fallback_refund_pct: 50,
   api_cost_video_lite_silent_usd_per_sec: 0.03,
+  niche_match_confidence_threshold: 0.7,
   credit_value_xaf: DEFAULT_ADMIN_UNIT_COSTS.credit_value_xaf,
   usd_to_xaf: DEFAULT_ADMIN_UNIT_COSTS.usd_to_xaf,
 };
@@ -433,6 +435,10 @@ export const VIDEO_APP_SETTING_DEFAULTS: Array<[string, string]> = [
   [
     'api_cost_video_lite_silent_usd_per_sec',
     String(DEFAULT_VIDEO_PRICING_SETTINGS.api_cost_video_lite_silent_usd_per_sec),
+  ],
+  [
+    'niche_match_confidence_threshold',
+    String(DEFAULT_VIDEO_PRICING_SETTINGS.niche_match_confidence_threshold),
   ],
 ];
 
@@ -689,6 +695,16 @@ export function parseVideoPricingSettingsFromMap(
       num(
         'api_cost_video_lite_silent_usd_per_sec',
         DEFAULT_VIDEO_PRICING_SETTINGS.api_cost_video_lite_silent_usd_per_sec,
+      ),
+    ),
+    niche_match_confidence_threshold: Math.min(
+      0.95,
+      Math.max(
+        0.3,
+        num(
+          'niche_match_confidence_threshold',
+          DEFAULT_VIDEO_PRICING_SETTINGS.niche_match_confidence_threshold,
+        ),
       ),
     ),
     credit_value_xaf:
@@ -2069,6 +2085,11 @@ const NUMERIC_SETTING_BOUNDS: Record<
     exclusiveMin: true,
     max: 100,
     label: 'Lite silent video wholesale (USD/s)',
+  },
+  niche_match_confidence_threshold: {
+    min: 0.3,
+    max: 0.95,
+    label: 'AI niche match confidence threshold',
   },
 };
 

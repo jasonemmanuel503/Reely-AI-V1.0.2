@@ -665,6 +665,7 @@ export interface ProjectItem {
   sub_niche_id: string;
   niche_name?: string;
   sub_niche_name?: string;
+  custom_niche?: CustomNicheSpec | null;
   recipe_version: number;
   reel_language: string;
   topic: string;
@@ -851,9 +852,56 @@ export type UpgradeReason =
   | 'ugc_insufficient'
   | 'ugc_sfx_addon';
 
+export interface CustomNicheSpec {
+  name: string;
+  description: string;
+  parent_niche_id?: string | null;
+  rationale?: string;
+}
+
+export interface ClassifyNicheMatch {
+  niche_id: string;
+  sub_niche_id: string | null;
+  confidence: number;
+  rationale?: string;
+}
+
+export interface ClassifyNicheSuggestion {
+  name: string;
+  description: string;
+  parent_niche_id: string | null;
+  rationale: string;
+}
+
+export interface ClassifyNicheResponse {
+  niche_id: string | null;
+  sub_niche_id: string | null;
+  match: ClassifyNicheMatch | null;
+  suggestion: ClassifyNicheSuggestion | null;
+}
+
+export interface CustomNicheSuggestionStats {
+  id: string;
+  normalized_name: string;
+  name: string;
+  description: string;
+  parent_niche_id: string | null;
+  parent_niche_name?: string | null;
+  count: number;
+  last_idea: string;
+  created_at: string;
+  last_used_at: string;
+}
+
 export interface WizardStatePayload {
   nicheId: string;
   subNicheId: string;
+  customNiche?: CustomNicheSpec | null;
+  nicheMatch?: ClassifyNicheMatch | null;
+  nicheSuggestion?: ClassifyNicheSuggestion | null;
+  nicheDecision?: 'pending' | 'accepted_match' | 'accepted_custom' | 'declined' | null;
+  declinedSuggestionName?: string | null;
+  lastClassifiedIdea?: string | null;
   topic: string;
   title: string;
   reelLanguage: string;

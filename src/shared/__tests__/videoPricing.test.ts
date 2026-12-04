@@ -1047,6 +1047,35 @@ test('Phase UGC-0 Gemini tier resolution, expanded tasks, and UGC admin settings
   });
 });
 
+test('Phase 3 niche_match_confidence_threshold defaults, clamps, and validates 0.30..0.95', () => {
+  assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.niche_match_confidence_threshold, 0.7);
+  assert.equal(parseVideoPricingSettingsFromMap({}).niche_match_confidence_threshold, 0.7);
+  assert.equal(
+    parseVideoPricingSettingsFromMap({ niche_match_confidence_threshold: '0.85' })
+      .niche_match_confidence_threshold,
+    0.85,
+  );
+  assert.equal(
+    parseVideoPricingSettingsFromMap({ niche_match_confidence_threshold: '0.1' })
+      .niche_match_confidence_threshold,
+    0.3,
+  );
+  assert.equal(
+    parseVideoPricingSettingsFromMap({ niche_match_confidence_threshold: '0.99' })
+      .niche_match_confidence_threshold,
+    0.95,
+  );
+
+  assert.equal(validateAdminSettingUpdate('niche_match_confidence_threshold', '0.25').ok, false);
+  assert.equal(validateAdminSettingUpdate('niche_match_confidence_threshold', '0.98').ok, false);
+  assert.equal(validateAdminSettingUpdate('niche_match_confidence_threshold', 'abc').ok, false);
+  assert.deepEqual(validateAdminSettingUpdate('niche_match_confidence_threshold', '0.75'), {
+    ok: true,
+    normalizedValue: '0.75',
+  });
+});
+
+
 
 
 

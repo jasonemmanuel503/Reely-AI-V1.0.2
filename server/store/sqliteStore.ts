@@ -1,6 +1,11 @@
 import { db } from '../db.ts';
 import { normalizeAspectRatio, normalizeVisualDensity } from '../../src/shared/credits.ts';
-import type { CaptionPreset, LipSyncSceneStatus, SceneItem } from '../../src/shared/types.ts';
+import type {
+  CaptionPreset,
+  CustomNicheSpec,
+  LipSyncSceneStatus,
+  SceneItem,
+} from '../../src/shared/types.ts';
 import { isValidLipSyncModelId, normalizeLipSyncModelId } from '../../src/shared/lipsyncModels.ts';
 import { resolveSignedUrl } from '../supabase.ts';
 
@@ -182,12 +187,30 @@ export async function hydrateProjectSummary(row: any) {
     }
   }
 
+  let customNiche: CustomNicheSpec | null = null;
+  if (typeof row.custom_niche_json === 'string' && row.custom_niche_json.trim()) {
+    try {
+      const parsed = JSON.parse(row.custom_niche_json) as Partial<CustomNicheSpec>;
+      if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string' && parsed.name.trim()) {
+        customNiche = {
+          name: parsed.name.trim(),
+          description: typeof parsed.description === 'string' ? parsed.description.trim() : '',
+          parent_niche_id: typeof parsed.parent_niche_id === 'string' && parsed.parent_niche_id.trim() ? parsed.parent_niche_id.trim() : null,
+          rationale: typeof parsed.rationale === 'string' ? parsed.rationale.trim() : undefined,
+        };
+      }
+    } catch {
+      customNiche = null;
+    }
+  }
+
   const {
     generation_state_json: _ignoredGenState,
     rendered_video_ref,
     narration_audio_ref: _ignoredNarrationAudioRef,
     narration_word_timings_json: _ignoredNarrationTimings,
     video_options_json: _ignoredVideoOptionsJson,
+    custom_niche_json: _ignoredCustomNicheJson,
     ...rest
   } = row;
 
@@ -202,6 +225,9 @@ export async function hydrateProjectSummary(row: any) {
 
   return {
     ...rest,
+    niche_name: row.niche_name || customNiche?.name || undefined,
+    sub_niche_name: row.sub_niche_name || customNiche?.name || undefined,
+    custom_niche: customNiche,
     project_kind: projectKind,
     video_tier: row.video_tier || null,
     video_mode: row.video_mode || null,

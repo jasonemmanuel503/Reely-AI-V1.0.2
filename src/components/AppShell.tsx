@@ -590,7 +590,7 @@ export const AppShell: React.FC<{
           </div>
         </header>
 
-        <main className={`flex-1 max-w-[1200px] w-full mx-auto px-4 lg:px-8 py-6 ${isWizard ? 'pb-28' : 'pb-24 md:pb-10'}`}>
+        <main className={`flex-1 max-w-[1200px] w-full mx-auto px-4 lg:px-8 py-6 ${isWizard ? 'pb-36 sm:pb-32' : 'pb-24 md:pb-10'}`}>
           {children}
         </main>
       </div>

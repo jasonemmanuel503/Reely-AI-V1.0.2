@@ -46,6 +46,7 @@ import {
 } from '../shared/videoPricing.ts';
 import type {
   AspectRatio,
+  CustomNicheSuggestionStats,
   Language,
   LipSyncCatalogConfig,
   LipSyncModelId,
@@ -215,6 +216,7 @@ interface AdminOverviewData {
     reason: string;
     created_at: string;
   }>;
+  customNicheSuggestions?: CustomNicheSuggestionStats[];
   lipsync?: LipSyncCatalogConfig;
   videoCostSummary?: {
     total_entries: number;
@@ -3504,6 +3506,64 @@ export const AdminConsoleView: React.FC<{
             </div>
           )}
 
+          <div className="p-6 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-4">
+            <div className="space-y-1">
+              <h2 className="font-display text-lg font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                {t('admin.customNichesHeading')}
+              </h2>
+              <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                {t('admin.customNichesSubheading')}
+              </p>
+            </div>
+            {(data.customNicheSuggestions ?? []).length === 0 ? (
+              <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">
+                {t('admin.customNichesEmpty')}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="border-b border-[#EAE7E3] dark:border-[#2D2724] text-[#6B6560] dark:text-[#B0A8A2]">
+                    <tr>
+                      <th className="py-2 pr-3">{t('admin.customNichesColName')}</th>
+                      <th className="py-2 pr-3">{t('admin.customNichesColParent')}</th>
+                      <th className="py-2 pr-3">{t('admin.customNichesColIdea')}</th>
+                      <th className="py-2 pr-3 text-right">{t('admin.customNichesColCount')}</th>
+                      <th className="py-2 text-right">{t('admin.customNichesColLastUsed')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EAE7E3] dark:divide-[#2D2724]">
+                    {(data.customNicheSuggestions ?? []).map((item) => (
+                      <tr key={item.id}>
+                        <td className="py-2.5 pr-3 align-top">
+                          <p className="font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                            {item.name}
+                          </p>
+                          {item.description && (
+                            <p className="text-[11px] text-[#6B6560] dark:text-[#B0A8A2] max-w-xs">
+                              {item.description}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3 align-top text-[#6B6560] dark:text-[#B0A8A2]">
+                          {item.parent_niche_name || '—'}
+                        </td>
+                        <td className="py-2.5 pr-3 align-top text-[#6B6560] dark:text-[#B0A8A2] max-w-xs truncate">
+                          {item.last_idea || '—'}
+                        </td>
+                        <td className="py-2.5 pr-3 align-top text-right font-mono font-semibold tabular-nums text-[#B8420A] dark:text-[#FF8C4C]">
+                          {item.count}
+                        </td>
+                        <td className="py-2.5 align-top text-right font-mono text-[#6B6560] dark:text-[#B0A8A2] whitespace-nowrap">
+                          {new Date(item.last_used_at).toLocaleDateString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
           <div className="p-6 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-5">
             <h2 className="font-display text-lg font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
               {t('admin.testScriptEngine')}
@@ -4220,30 +4280,44 @@ export const AdminConsoleView: React.FC<{
 
       {tab === 'settings' && (
         <div className="rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] divide-y divide-[#EAE7E3] dark:divide-[#2D2724]">
-          {data.settings.map((s) => (
-            <div key={s.key} className="p-4 flex items-center justify-between gap-4">
-              <span className="text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]">
-                {s.key}
-              </span>
-              <input
-                type="text"
-                defaultValue={s.value}
-                onBlur={(e) => {
-                  setAdminNotice(null);
-                  void apiFetch('/api/admin/settings', {
-                    method: 'PATCH',
-                    body: JSON.stringify({ key: s.key, value: e.target.value }),
-                  }).catch((err) =>
-                    setAdminNotice({
-                      type: 'err',
-                      text: extractSettingError(err),
-                    })
-                  );
-                }}
-                className="w-64 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] text-sm text-[#1C1917] dark:text-[#FAF8F6]"
-              />
-            </div>
-          ))}
+          {data.settings.map((s) => {
+            const settingLabel =
+              s.key === 'niche_match_confidence_threshold'
+                ? t('admin.setting_niche_match_confidence_threshold')
+                : s.key;
+            return (
+              <div key={s.key} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                <div className="space-y-0.5">
+                  <span className="text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6] block">
+                    {settingLabel}
+                  </span>
+                  {settingLabel !== s.key && (
+                    <span className="text-[11px] font-mono text-[#6B6560] dark:text-[#B0A8A2]">
+                      {s.key}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  defaultValue={s.value}
+                  aria-label={settingLabel}
+                  onBlur={(e) => {
+                    setAdminNotice(null);
+                    void apiFetch('/api/admin/settings', {
+                      method: 'PATCH',
+                      body: JSON.stringify({ key: s.key, value: e.target.value }),
+                    }).catch((err) =>
+                      setAdminNotice({
+                        type: 'err',
+                        text: extractSettingError(err),
+                      })
+                    );
+                  }}
+                  className="w-full sm:w-64 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] text-sm text-[#1C1917] dark:text-[#FAF8F6]"
+                />
+              </div>
+            );
+          })}
         </div>
       )}
 

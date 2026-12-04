@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Check,
   CheckCircle2,
   Loader2,
@@ -63,7 +64,11 @@ import type {
   CaptionPreset,
   CharacterConsistencyMode,
   CharacterItem,
+  ClassifyNicheMatch,
+  ClassifyNicheResponse,
+  ClassifyNicheSuggestion,
   CreditBalance,
+  CustomNicheSpec,
   Language,
   LengthTier,
   LipSyncCatalogConfig,
@@ -208,7 +213,10 @@ export const CreateWizard: React.FC<{
 
   const seedNicheId = initialState?.nicheId || initialNicheId || '';
   const seedNiche = seedNicheId ? catalog.niches.find((n) => n.id === seedNicheId) ?? null : null;
+  const seedCustomNiche =
+    !seedNiche && initialState?.customNiche?.name ? initialState.customNiche : null;
   const [nicheId, setNicheId] = useState(seedNiche?.id ?? '');
+  const [customNiche, setCustomNiche] = useState<CustomNicheSpec | null>(seedCustomNiche);
   const activeNiche = catalog.niches.find((n) => n.id === nicheId) ?? null;
   const [subNicheId, setSubNicheId] = useState(
     initialState?.subNicheId || seedNiche?.sub_niches?.[0]?.id || ''
@@ -218,8 +226,26 @@ export const CreateWizard: React.FC<{
     activeNiche?.sub_niches?.find((s) => s.id === subNicheId) ?? activeNiche?.sub_niches?.[0] ?? null;
   const recipe = activeSubNiche?.recipe;
 
-  const [inferredNicheId, setInferredNicheId] = useState<string | null>(null);
+  const [inferredNicheId, setInferredNicheId] = useState<string | null>(
+    initialState?.nicheMatch?.niche_id ?? null
+  );
+  const [nicheMatch, setNicheMatch] = useState<ClassifyNicheMatch | null>(
+    initialState?.nicheMatch ?? null
+  );
+  const [nicheSuggestion, setNicheSuggestion] = useState<ClassifyNicheSuggestion | null>(
+    initialState?.nicheSuggestion ?? null
+  );
+  const [nicheDecision, setNicheDecision] = useState<
+    'pending' | 'accepted_match' | 'accepted_custom' | 'declined' | null
+  >(initialState?.nicheDecision ?? null);
+  const [declinedSuggestionName, setDeclinedSuggestionName] = useState<string | null>(
+    initialState?.declinedSuggestionName ?? null
+  );
+  const [lastClassifiedIdea, setLastClassifiedIdea] = useState<string | null>(
+    initialState?.lastClassifiedIdea ?? null
+  );
   const [classifyingNiche, setClassifyingNiche] = useState(false);
+  const [disabledTapHint, setDisabledTapHint] = useState<string | null>(null);
 
   const [topic, setTopic] = useState(initialState?.topic ?? '');
   const [language, setLanguage] = useState(
@@ -828,6 +854,12 @@ export const CreateWizard: React.FC<{
     }): WizardStatePayload => ({
       nicheId: activeNiche?.id ?? nicheId,
       subNicheId: activeSubNiche?.id ?? subNicheId,
+      customNiche: !activeNiche && customNiche ? customNiche : null,
+      nicheMatch,
+      nicheSuggestion,
+      nicheDecision,
+      declinedSuggestionName,
+      lastClassifiedIdea,
       topic,
       title,
       reelLanguage: language,
@@ -865,6 +897,12 @@ export const CreateWizard: React.FC<{
       nicheId,
       activeSubNiche?.id,
       subNicheId,
+      customNiche,
+      nicheMatch,
+      nicheSuggestion,
+      nicheDecision,
+      declinedSuggestionName,
+      lastClassifiedIdea,
       topic,
       title,
       language,
@@ -1197,38 +1235,159 @@ export const CreateWizard: React.FC<{
     setErrorMsgKey(null);
     setClassifyingNiche(true);
 
+    const trimmedIdea = topic.trim();
+    const readyBriefs = attachments
+      .filter((a) => a.status === 'ready' && a.brief)
+      .map((a) => ({
+        summary: a.brief?.summary,
+        key_facts: a.brief?.key_facts,
+        tone: a.brief?.tone,
+      }));
+
     try {
-      const res = await apiFetch<{ niche_id: string | null; sub_niche_id: string | null }>(
-        '/api/ai/classify-niche',
-        {
-          method: 'POST',
-          body: JSON.stringify({ idea: topic.trim() }),
-        }
-      );
-      const matchedNiche = res.niche_id
-        ? catalog.niches.find((n) => n.id === res.niche_id) ?? null
+      const res = await apiFetch<ClassifyNicheResponse>('/api/ai/classify-niche', {
+        method: 'POST',
+        body: JSON.stringify({
+          idea: trimmedIdea,
+          ...(readyBriefs.length > 0 ? { attachment_briefs: readyBriefs } : {}),
+        }),
+      });
+      setLastClassifiedIdea(trimmedIdea);
+
+      const resolvedMatch: ClassifyNicheMatch | null =
+        res.match ??
+        (res.niche_id
+          ? {
+              niche_id: res.niche_id,
+              sub_niche_id: res.sub_niche_id,
+              confidence: 1,
+            }
+          : null);
+      const matchedNiche = resolvedMatch?.niche_id
+        ? catalog.niches.find((n) => n.id === resolvedMatch.niche_id) ?? null
         : null;
 
-      if (matchedNiche) {
+      if (matchedNiche && resolvedMatch) {
+        const sameDeclinedMatch =
+          nicheDecision === 'declined' &&
+          declinedSuggestionName === matchedNiche.id &&
+          lastClassifiedIdea === trimmedIdea;
+
+        setNicheMatch(resolvedMatch);
+        setNicheSuggestion(null);
         setInferredNicheId(matchedNiche.id);
-        applyNicheSelection(matchedNiche, res.sub_niche_id);
+
+        if (sameDeclinedMatch) {
+          // Keep user's explicit decline for this idea
+        } else if (nicheDecision === 'accepted_match' && nicheId === matchedNiche.id) {
+          applyNicheSelection(matchedNiche, resolvedMatch.sub_niche_id);
+        } else {
+          setCustomNiche(null);
+          if (!initialNicheId && !initialState?.nicheId) {
+            setNicheId('');
+            setSubNicheId('');
+          }
+          setNicheDecision('pending');
+        }
+      } else if (res.suggestion) {
+        const sameDeclinedCustom =
+          nicheDecision === 'declined' &&
+          declinedSuggestionName?.toLowerCase() === res.suggestion.name.toLowerCase() &&
+          lastClassifiedIdea === trimmedIdea;
+
+        setNicheMatch(null);
+        setInferredNicheId(null);
+        setNicheSuggestion(res.suggestion);
+
+        if (sameDeclinedCustom) {
+          // Keep user's explicit decline for this idea
+        } else if (
+          nicheDecision === 'accepted_custom' &&
+          customNiche?.name.toLowerCase() === res.suggestion.name.toLowerCase()
+        ) {
+          // Keep active accepted custom niche
+        } else {
+          if (!initialNicheId && !initialState?.nicheId && !customNiche) {
+            setNicheId('');
+            setSubNicheId('');
+          }
+          setNicheDecision('pending');
+        }
       } else {
         setInferredNicheId(null);
-        if (!initialNicheId && !initialState?.nicheId) {
+        setNicheMatch(null);
+        setNicheSuggestion(null);
+        if (!initialNicheId && !initialState?.nicheId && !customNiche) {
           setNicheId('');
           setSubNicheId('');
         }
+        setNicheDecision(null);
       }
     } catch {
       setInferredNicheId(null);
-      if (!initialNicheId && !initialState?.nicheId) {
+      setNicheMatch(null);
+      setNicheSuggestion(null);
+      if (!initialNicheId && !initialState?.nicheId && !customNiche) {
         setNicheId('');
         setSubNicheId('');
       }
+      setNicheDecision(null);
     } finally {
       setClassifyingNiche(false);
       setStep(2);
     }
+  };
+
+  const handleAcceptSuggestedMatch = () => {
+    if (!nicheMatch) return;
+    const matched = catalog.niches.find((n) => n.id === nicheMatch.niche_id);
+    if (!matched) return;
+    setCustomNiche(null);
+    setInferredNicheId(matched.id);
+    applyNicheSelection(matched, nicheMatch.sub_niche_id);
+    setNicheDecision('accepted_match');
+  };
+
+  const handleDeclineSuggestedMatch = () => {
+    if (nicheMatch) {
+      setDeclinedSuggestionName(nicheMatch.niche_id);
+    }
+    setNicheDecision('declined');
+    setInferredNicheId(null);
+  };
+
+  const handleAcceptCustomSuggestion = () => {
+    if (!nicheSuggestion) return;
+    const accepted: CustomNicheSpec = {
+      name: nicheSuggestion.name,
+      description: nicheSuggestion.description,
+      parent_niche_id: nicheSuggestion.parent_niche_id ?? null,
+      rationale: nicheSuggestion.rationale,
+    };
+    setCustomNiche(accepted);
+    setNicheId('');
+    setSubNicheId('');
+    setInferredNicheId(null);
+    setNicheDecision('accepted_custom');
+
+    const parentNiche = accepted.parent_niche_id
+      ? catalog.niches.find((n) => n.id === accepted.parent_niche_id)
+      : undefined;
+    const parentRecipe = parentNiche?.sub_niches?.[0]?.recipe;
+    if (parentRecipe) {
+      applyRecipeCharacterDefault(parentRecipe.character_required);
+      if (!captionTouched) {
+        setCaptionPreset(parentRecipe.caption_style);
+      }
+    }
+  };
+
+  const handleDeclineCustomSuggestion = () => {
+    if (nicheSuggestion) {
+      setDeclinedSuggestionName(nicheSuggestion.name);
+    }
+    setCustomNiche(null);
+    setNicheDecision('declined');
   };
 
   const openNewCharacterModal = () => {
@@ -1381,7 +1540,7 @@ export const CreateWizard: React.FC<{
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-  }, [topic, nicheId, subNicheId, language, aspectRatio]);
+  }, [topic, nicheId, subNicheId, customNiche?.name, language, aspectRatio]);
 
   const handleCustomVoiceFile = async (file: File) => {
     setCustomVoiceError(null);
@@ -1481,13 +1640,15 @@ export const CreateWizard: React.FC<{
     setSubmitting(true);
     try {
       const resolvedVoiceId = selectedVoice?.id ?? catalog.voices[0]?.id;
+      const resolvedCustomNiche = !activeNiche && customNiche ? customNiche : null;
       const res = await apiFetch<{ projectId: string; balance: CreditBalance }>('/api/projects', {
         method: 'POST',
         body: JSON.stringify({
           request_id: submitRequestIdRef.current,
           title: title.trim() || undefined,
-          niche_id: activeNiche?.id,
-          sub_niche_id: activeSubNiche?.id,
+          niche_id: activeNiche?.id ?? '',
+          sub_niche_id: activeSubNiche?.id ?? '',
+          custom_niche: resolvedCustomNiche,
           reel_language: language,
           topic: topic.trim(),
           style_id: selectedStyle?.id,
@@ -1545,6 +1706,56 @@ export const CreateWizard: React.FC<{
     t('wizard.step5'),
   ];
 
+  const hasSelectedNiche = Boolean(activeNiche || customNiche);
+  const stepDisabledReason: string | null = useMemo(() => {
+    if (step === 1) {
+      if (attachmentsBusy) return t('wizard.disabledWaitAttachments');
+      if (hasFailedAttachments) return t('wizard.disabledFixAttachments');
+      if (topic.trim().length < 3) return t('wizard.disabledEnterIdea');
+      return null;
+    }
+    if (step === 2) {
+      if (!hasSelectedNiche) return t('wizard.disabledPickNiche');
+      return null;
+    }
+    if (step === 3) {
+      if (talkingActive && !lipsyncConsentConfirmed) return t('wizard.disabledConfirmLipsync');
+      return null;
+    }
+    if (step === 4) {
+      if (isCustomNarration && narrationIngest?.status !== 'ready') return t('wizard.disabledWaitVoice');
+      if (isCustomNarration && narrationTranscript.trim().length < 3) {
+        return t('wizard.disabledTranscriptRequired');
+      }
+      return null;
+    }
+    if (attachmentsBusy) return t('wizard.disabledWaitAttachments');
+    if (hasFailedAttachments) return t('wizard.disabledFixAttachments');
+    if (!hasSelectedNiche) return t('wizard.disabledPickNiche');
+    if (!isCustomNarration && topic.trim().length < 3) return t('wizard.disabledEnterIdea');
+    if (isCustomNarration && narrationIngest?.status !== 'ready') return t('wizard.disabledWaitVoice');
+    if (isCustomNarration && narrationTranscript.trim().length < 3) {
+      return t('wizard.disabledTranscriptRequired');
+    }
+    if (talkingActive && !lipsyncConsentConfirmed) return t('wizard.disabledConfirmLipsync');
+    return null;
+  }, [
+    step,
+    attachmentsBusy,
+    hasFailedAttachments,
+    topic,
+    hasSelectedNiche,
+    talkingActive,
+    lipsyncConsentConfirmed,
+    isCustomNarration,
+    narrationIngest?.status,
+    narrationTranscript,
+  ]);
+
+  useEffect(() => {
+    setDisabledTapHint(null);
+  }, [step, stepDisabledReason]);
+
   const suggestedTracks = catalog.musicTracks.slice(0, 3);
   const displayedTracks = showAllMusic ? catalog.musicTracks : suggestedTracks;
 
@@ -1578,8 +1789,15 @@ export const CreateWizard: React.FC<{
       )}
 
       {/* Stepper Header */}
-      <div className="space-y-2">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <div className="space-y-2.5">
+        <p className="sr-only" aria-live="polite">
+          {t('wizard.stepAnnouncement', {
+            current: step,
+            total: stepLabels.length,
+            label: stepLabels[step - 1] ?? '',
+          })}
+        </p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           <button
             type="button"
             onClick={step === 1 ? onCancel : () => setStep((s) => s - 1)}
@@ -1590,39 +1808,58 @@ export const CreateWizard: React.FC<{
           </button>
 
           <nav aria-label={t('wizard.stepperLabel')} className="w-full sm:w-auto sm:min-w-0">
-            <div className="grid grid-cols-5 gap-1.5 w-full sm:flex sm:items-center sm:gap-2">
+            <div className="flex items-center justify-between gap-1 sm:gap-1.5 w-full">
               {stepLabels.map((lbl, idx) => {
                 const n = idx + 1;
                 const active = step === n;
                 const done = step > n;
+                const clickable = n < step;
                 return (
                   <button
-                    key={idx}
+                    key={n}
                     type="button"
-                    onClick={() => n < step && setStep(n)}
+                    onClick={() => clickable && setStep(n)}
                     disabled={n > step}
                     aria-current={active ? 'step' : undefined}
-                    className={`min-w-0 px-1 py-1.5 sm:px-2.5 sm:py-1 rounded-lg text-xs font-semibold flex flex-col items-center justify-center gap-0.5 sm:flex-row sm:gap-1 sm:whitespace-nowrap transition-colors ${
+                    aria-label={`${n}. ${lbl}`}
+                    className={`min-h-[44px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ${
                       active
-                        ? 'bg-[#FF6A1A] text-white'
+                        ? 'flex-1 sm:flex-initial min-w-0 px-2.5 sm:px-3 bg-[#FFF4EC] dark:bg-[#2A1810] border border-[#FFB27A] dark:border-[#8A3D19] text-[#B8420A] dark:text-[#FF8C4C]'
                         : done
-                        ? 'bg-[#FFF4EC] dark:bg-[#2A1810] text-[#B8420A] dark:text-[#FF8C4C]'
-                        : 'text-[#6B6560] dark:text-[#B0A8A2]'
+                        ? 'min-w-[36px] sm:min-w-0 px-1.5 sm:px-2.5 text-[#1C1917] dark:text-[#FAF8F6] hover:bg-[#F5F2EE] dark:hover:bg-[#1F1B18] cursor-pointer'
+                        : 'min-w-[36px] sm:min-w-0 px-1.5 sm:px-2.5 text-[#6B6560] dark:text-[#B0A8A2] opacity-75 cursor-default'
                     }`}
                   >
                     <span
-                      className={`sm:hidden w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center leading-none ${
+                      key={active ? `badge-active-${n}-${step}` : done ? `badge-done-${n}` : `badge-idle-${n}`}
+                      className={`w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 leading-none transition-colors duration-200 ${
                         active
-                          ? 'bg-white/20 text-white'
+                          ? 'bg-[#FF6A1A] text-white wizard-step-pulse wizard-step-badge-pop'
                           : done
-                          ? 'bg-[#FF6A1A]/15 dark:bg-[#FF6A1A]/25 text-[#B8420A] dark:text-[#FF8C4C]'
-                          : 'bg-[#EAE7E3]/70 dark:bg-[#2D2724] text-[#6B6560] dark:text-[#B0A8A2]'
+                          ? 'bg-[#16A34A]/15 dark:bg-[#16A34A]/25 text-[#15803D] dark:text-[#4ADE80]'
+                          : 'bg-[#EAE7E3] dark:bg-[#2D2724] text-[#6B6560] dark:text-[#B0A8A2]'
                       }`}
                     >
-                      {n}
+                      {done ? (
+                        <svg viewBox="0 0 16 16" fill="none" className="w-3.5 h-3.5" aria-hidden="true">
+                          <path
+                            d="M3.5 8.5L6.5 11.5L12.5 4.5"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="wizard-check-path"
+                          />
+                        </svg>
+                      ) : (
+                        n
+                      )}
                     </span>
-                    <span className="hidden sm:inline">{n}.</span>
-                    <span className="w-full sm:w-auto text-center text-[11px] sm:text-xs leading-tight truncate">
+                    <span
+                      className={`text-xs leading-none whitespace-nowrap ${
+                        active ? 'inline font-semibold' : 'hidden sm:inline'
+                      }`}
+                    >
                       {lbl}
                     </span>
                   </button>
@@ -1632,12 +1869,14 @@ export const CreateWizard: React.FC<{
           </nav>
         </div>
         <div
-          className="h-1 w-full rounded-full bg-[#EAE7E3] dark:bg-[#2D2724] overflow-hidden"
+          className="h-1.5 w-full rounded-full bg-[#EAE7E3] dark:bg-[#2D2724] overflow-hidden"
           aria-hidden="true"
         >
           <div
-            className={`h-full rounded-full bg-[#FF6A1A] transition-all duration-300 ${
-              ['w-1/5', 'w-2/5', 'w-3/5', 'w-4/5', 'w-full'][Math.max(0, Math.min(4, step - 1))]
+            className={`h-full w-full rounded-full bg-[#FF6A1A] origin-left transition-transform duration-300 ease-out ${
+              ['scale-x-[0.2]', 'scale-x-[0.4]', 'scale-x-[0.6]', 'scale-x-[0.8]', 'scale-x-100'][
+                Math.max(0, Math.min(4, step - 1))
+              ]
             }`}
           />
         </div>
@@ -1684,105 +1923,273 @@ export const CreateWizard: React.FC<{
         />
       )}
 
-      {/* Step 2: Niche Cards (with AI-inferred niche pre-highlighted) */}
-      {step === 2 && (
-        <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-6">
-          <div className="space-y-1.5">
-            <h1 className="font-display text-2xl font-bold text-[#1C1917] dark:text-[#FAF8F6]">
-              {t('wizard.nicheHeading')}
-            </h1>
-            {inferredNicheId && (
-              <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
-                {t('wizard.nicheTapToConfirm')}
-              </p>
-            )}
-          </div>
+      {/* Step 2: AI Niche Suggestion (Accept / Decline) + Catalog Cards */}
+      {step === 2 && (() => {
+        const matchedCatalogNiche = nicheMatch
+          ? catalog.niches.find((n) => n.id === nicheMatch.niche_id) ?? null
+          : null;
+        const matchedCatalogSub =
+          matchedCatalogNiche?.sub_niches?.find((sn) => sn.id === nicheMatch?.sub_niche_id) ??
+          matchedCatalogNiche?.sub_niches?.[0] ??
+          null;
+        const suggestedParentNiche = nicheSuggestion?.parent_niche_id
+          ? catalog.niches.find((n) => n.id === nicheSuggestion.parent_niche_id) ?? null
+          : null;
+        const activeCustomParentNiche = customNiche?.parent_niche_id
+          ? catalog.niches.find((n) => n.id === customNiche.parent_niche_id) ?? null
+          : null;
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {catalog.niches.map((n) => {
-              const active = n.id === activeNiche?.id;
-              const isAiMatch = n.id === inferredNicheId;
-              return (
-                <button
-                  key={n.id}
-                  type="button"
-                  onClick={() => {
-                    if (active) {
-                      setStep(3);
-                    } else {
-                      applyNicheSelection(n);
-                    }
-                  }}
-                  className={`p-4 rounded-xl border text-left transition-all space-y-1.5 ${
-                    active
-                      ? 'border-[#FF6A1A] bg-[#FFF4EC] dark:bg-[#2A1810] ring-2 ring-[#FFE4D1] dark:ring-[#5C2B14]'
-                      : 'border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
-                      {n.name}
-                    </p>
-                    {isAiMatch && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4D1] dark:bg-[#3D2114] text-[#B8420A] dark:text-[#FF8C4C] text-[10px] font-semibold shrink-0">
-                        <Sparkles className="w-3 h-3" />
-                        <span>{t('wizard.nicheAiMatch')}</span>
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">{n.description}</p>
-                </button>
-              );
-            })}
-          </div>
+        const showPendingMatchCard = Boolean(
+          matchedCatalogNiche && nicheMatch && nicheDecision === 'pending'
+        );
+        const showPendingCustomCard = Boolean(
+          nicheSuggestion && !matchedCatalogNiche && nicheDecision === 'pending'
+        );
 
-          {!activeNiche && (
-            <p className="text-xs font-medium text-[#B8420A] dark:text-[#FF8C4C]">
-              {t('wizard.nicheSelectPrompt')}
-            </p>
-          )}
-
-          {activeNiche?.sub_niches && activeNiche.sub_niches.length > 0 && (
-            <div className="space-y-2.5">
-              <h2 className="text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
-                {t('wizard.subNicheHeading')}
-              </h2>
-              <div className="flex flex-wrap gap-2">
-                {activeNiche.sub_niches.map((sn) => {
-                  const active = sn.id === activeSubNiche?.id;
-                  return (
-                    <button
-                      key={sn.id}
-                      type="button"
-                      onClick={() => {
-                        setSubNicheId(sn.id);
-                        if (sn.recipe) {
-                          applyRecipeCharacterDefault(sn.recipe.character_required);
-                          if (!captionTouched) {
-                            setCaptionPreset(sn.recipe.caption_style);
-                          }
-                        }
-                      }}
-                      className={`min-h-[44px] px-4 py-2 rounded-xl border text-sm font-medium transition-colors ${
-                        active
-                          ? 'border-[#FF6A1A] bg-[#E5540A] text-white'
-                          : 'border-[#EAE7E3] dark:border-[#2D2724] bg-white dark:bg-[#1F1B18] text-[#1C1917] dark:text-[#FAF8F6] hover:border-[#FFB27A] dark:hover:border-[#8A3D19]'
-                      }`}
-                    >
-                      {sn.name}
-                    </button>
-                  );
-                })}
-              </div>
-              {activeSubNiche && (
+        return (
+          <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-6">
+            <div className="space-y-1.5">
+              <h1 className="font-display text-2xl font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+                {t('wizard.nicheHeading')}
+              </h1>
+              {inferredNicheId && activeNiche && (
                 <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
-                  {activeSubNiche.description}
+                  {t('wizard.nicheTapToConfirm')}
                 </p>
               )}
             </div>
-          )}
-        </div>
-      )}
+
+            {/* Catalog match suggestion card */}
+            {showPendingMatchCard && matchedCatalogNiche && nicheMatch && (
+              <div className="p-4 sm:p-5 rounded-2xl border border-[#FFB27A] dark:border-[#8A3D19] bg-[#FFF8F4] dark:bg-[#241610] space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#B8420A] dark:text-[#FF8C4C]">
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>{t('wizard.nicheAiMatch')}</span>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-[#6B6560] dark:text-[#B0A8A2]">
+                    {t('wizard.nicheSuggestMatchConfidence', {
+                      pct: Math.round(nicheMatch.confidence * 100),
+                    })}
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+                    {t('wizard.nicheSuggestMatchTitle', { name: matchedCatalogNiche.name })}
+                  </h2>
+                  {matchedCatalogSub && (
+                    <p className="text-xs font-medium text-[#B8420A] dark:text-[#FF8C4C]">
+                      {matchedCatalogSub.name}
+                    </p>
+                  )}
+                  <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">
+                    {nicheMatch.rationale || matchedCatalogNiche.description}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <PrimaryButton
+                    type="button"
+                    onClick={handleAcceptSuggestedMatch}
+                    className="min-h-[44px]"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{t('wizard.nicheSuggestMatchAccept')}</span>
+                  </PrimaryButton>
+                  <SecondaryButton
+                    type="button"
+                    onClick={handleDeclineSuggestedMatch}
+                    className="min-h-[44px]"
+                  >
+                    <span>{t('wizard.nicheSuggestMatchDecline')}</span>
+                  </SecondaryButton>
+                </div>
+              </div>
+            )}
+
+            {/* Outside-catalog new custom niche suggestion card */}
+            {showPendingCustomCard && nicheSuggestion && (
+              <div className="p-4 sm:p-5 rounded-2xl border border-[#FFB27A] dark:border-[#8A3D19] bg-[#FFF8F4] dark:bg-[#241610] space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#B8420A] dark:text-[#FF8C4C]">
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>{t('wizard.nicheCustomBadge')}</span>
+                  </div>
+                  {suggestedParentNiche && (
+                    <span className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                      {t('wizard.nicheClosestParentLabel', { name: suggestedParentNiche.name })}
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+                    {t('wizard.nicheSuggestCustomTitle', { name: nicheSuggestion.name })}
+                  </h2>
+                  {nicheSuggestion.description && (
+                    <p className="text-sm text-[#1C1917] dark:text-[#FAF8F6]">
+                      {nicheSuggestion.description}
+                    </p>
+                  )}
+                  {nicheSuggestion.rationale && (
+                    <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                      {nicheSuggestion.rationale}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <PrimaryButton
+                    type="button"
+                    onClick={handleAcceptCustomSuggestion}
+                    className="min-h-[44px]"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{t('wizard.nicheSuggestCustomAccept')}</span>
+                  </PrimaryButton>
+                  <SecondaryButton
+                    type="button"
+                    onClick={handleDeclineCustomSuggestion}
+                    className="min-h-[44px]"
+                  >
+                    <span>{t('wizard.nicheSuggestCustomDecline')}</span>
+                  </SecondaryButton>
+                </div>
+              </div>
+            )}
+
+            {/* Active accepted custom niche summary card */}
+            {!activeNiche && customNiche && (
+              <div className="p-4 rounded-xl border border-[#FF6A1A] bg-[#FFF4EC] dark:bg-[#2A1810] ring-2 ring-[#FFE4D1] dark:ring-[#5C2B14] space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B8420A] dark:text-[#FF8C4C]">
+                      <Sparkles className="w-3 h-3" />
+                      <span>{t('wizard.nicheCustomBadge')}</span>
+                    </span>
+                    <p className="font-display text-base font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+                      {customNiche.name}
+                    </p>
+                    {customNiche.description && (
+                      <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                        {customNiche.description}
+                      </p>
+                    )}
+                    {activeCustomParentNiche && (
+                      <p className="text-[11px] text-[#6B6560] dark:text-[#B0A8A2]">
+                        {t('wizard.nicheClosestParentLabel', { name: activeCustomParentNiche.name })}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDeclineCustomSuggestion}
+                    className="min-h-[44px] px-2.5 text-xs font-semibold text-[#B8420A] dark:text-[#FF8C4C] hover:underline shrink-0"
+                  >
+                    {t('wizard.nicheCustomChange')}
+                  </button>
+                </div>
+                <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                  {t('wizard.nicheCustomActiveNote')}
+                </p>
+              </div>
+            )}
+
+            {(showPendingMatchCard || showPendingCustomCard) && (
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B6560] dark:text-[#B0A8A2]">
+                {t('wizard.nicheBrowseOtherHeading')}
+              </h2>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {catalog.niches.map((n) => {
+                const active = n.id === activeNiche?.id;
+                const isAiMatch = n.id === inferredNicheId;
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => {
+                      setCustomNiche(null);
+                      if (active) {
+                        setStep(3);
+                      } else {
+                        applyNicheSelection(n);
+                        setNicheDecision(isAiMatch ? 'accepted_match' : 'declined');
+                      }
+                    }}
+                    className={`p-4 rounded-xl border text-left transition-all space-y-1.5 ${
+                      active
+                        ? 'border-[#FF6A1A] bg-[#FFF4EC] dark:bg-[#2A1810] ring-2 ring-[#FFE4D1] dark:ring-[#5C2B14]'
+                        : 'border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                        {n.name}
+                      </p>
+                      {isAiMatch && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4D1] dark:bg-[#3D2114] text-[#B8420A] dark:text-[#FF8C4C] text-[10px] font-semibold shrink-0">
+                          <Sparkles className="w-3 h-3" />
+                          <span>{t('wizard.nicheAiMatch')}</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">{n.description}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {!hasSelectedNiche && !showPendingMatchCard && !showPendingCustomCard && (
+              <p className="text-xs font-medium text-[#B8420A] dark:text-[#FF8C4C]">
+                {t('wizard.nicheSelectPrompt')}
+              </p>
+            )}
+
+            {activeNiche?.sub_niches && activeNiche.sub_niches.length > 0 && (
+              <div className="space-y-2.5">
+                <h2 className="text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                  {t('wizard.subNicheHeading')}
+                </h2>
+                <div className="flex flex-wrap gap-2">
+                  {activeNiche.sub_niches.map((sn) => {
+                    const active = sn.id === activeSubNiche?.id;
+                    return (
+                      <button
+                        key={sn.id}
+                        type="button"
+                        onClick={() => {
+                          setSubNicheId(sn.id);
+                          if (sn.recipe) {
+                            applyRecipeCharacterDefault(sn.recipe.character_required);
+                            if (!captionTouched) {
+                              setCaptionPreset(sn.recipe.caption_style);
+                            }
+                          }
+                        }}
+                        className={`min-h-[44px] px-4 py-2 rounded-xl border text-sm font-medium transition-colors ${
+                          active
+                            ? 'border-[#FF6A1A] bg-[#E5540A] text-white'
+                            : 'border-[#EAE7E3] dark:border-[#2D2724] bg-white dark:bg-[#1F1B18] text-[#1C1917] dark:text-[#FAF8F6] hover:border-[#FFB27A] dark:hover:border-[#8A3D19]'
+                        }`}
+                      >
+                        {sn.name}
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeSubNiche && (
+                  <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                    {activeSubNiche.description}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Step 3: Look & Character */}
       {step === 3 && (
@@ -3184,60 +3591,82 @@ export const CreateWizard: React.FC<{
         </div>
       )}
 
-      {/* Sticky Live Quote Bottom Bar */}
-      <div className="fixed bottom-0 inset-x-0 lg:left-[240px] z-30 bg-white/95 dark:bg-[#141110]/95 backdrop-blur-md border-t border-[#EAE7E3] dark:border-[#2D2724] px-4 lg:px-8 py-3 pb-safe">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
-          <div className="min-w-0 flex items-center gap-3">
-            <div>
-              <span className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
-                {t('wizard.quoteFooter')}{' '}
-              </span>
-              <span className="font-mono text-base font-bold tabular-nums text-[#1C1917] dark:text-[#FAF8F6]">
-                {quote.total} {t('common.creditsSuffix')}
-              </span>
+      {/* Floating Live Quote & Primary Action Bar */}
+      <div className="fixed z-30 left-3 right-3 sm:left-5 sm:right-5 lg:left-[calc(240px+1.5rem)] lg:right-6 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] pointer-events-none">
+        <div className="max-w-3xl mx-auto pointer-events-auto rounded-[20px] border border-[#EAE7E3]/90 dark:border-[#2D2724] bg-white/92 dark:bg-[#171412]/92 backdrop-blur-md shadow-[0_12px_32px_-8px_rgba(28,25,23,0.18)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.62)] px-3.5 sm:px-4 py-2.5 space-y-2">
+          {disabledTapHint && (
+            <div
+              role="status"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FFF4EC] dark:bg-[#2A1810] border border-[#FFB27A] dark:border-[#8A3D19] text-xs font-medium text-[#B8420A] dark:text-[#FF8C4C]"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{disabledTapHint}</span>
             </div>
-            {draftSavedAt && (
-              <span className="hidden sm:inline-block text-[11px] text-[#6B6560] dark:text-[#B0A8A2]">
-                · {t('wizard.draftSavedNote')}
-              </span>
-            )}
-          </div>
-
-          {step === 1 ? (
-            <PrimaryButton
-              disabled={topic.trim().length < 3 || classifyingNiche || attachmentsBusy || hasFailedAttachments}
-              loading={classifyingNiche}
-              onClick={() => void handleSubmitPrompt()}
-            >
-              {classifyingNiche ? t('prompt.classifyingNiche') : t('common.next')}
-            </PrimaryButton>
-          ) : step < 5 ? (
-            <PrimaryButton
-              disabled={
-                (step === 2 && !activeNiche) ||
-                (step === 3 && talkingActive && !lipsyncConsentConfirmed) ||
-                (step === 4 && isCustomNarration && narrationIngest?.status !== 'ready')
-              }
-              onClick={() => setStep((s) => s + 1)}
-            >
-              {t('common.next')}
-            </PrimaryButton>
-          ) : (
-            <PrimaryButton
-              disabled={
-                hasFailedAttachments ||
-                attachmentsBusy ||
-                (!isCustomNarration && topic.trim().length < 3) ||
-                (isCustomNarration &&
-                  (narrationIngest?.status !== 'ready' || narrationTranscript.trim().length < 3)) ||
-                !activeNiche
-              }
-              onClick={() => void handleGenerate()}
-              loading={submitting}
-            >
-              {t('wizard.generateButton')}
-            </PrimaryButton>
           )}
+
+          <div className="flex items-center justify-between gap-3 sm:gap-4">
+            <div className="min-w-0 flex items-center gap-2 sm:gap-3">
+              <div className="min-w-0">
+                <span className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                  {t('wizard.quoteFooter')}{' '}
+                </span>
+                <span className="font-mono text-sm sm:text-base font-bold tabular-nums text-[#1C1917] dark:text-[#FAF8F6] whitespace-nowrap">
+                  {quote.total} {t('common.creditsSuffix')}
+                </span>
+              </div>
+              {draftSavedAt && (
+                <span className="hidden sm:inline-block text-[11px] text-[#6B6560] dark:text-[#B0A8A2] truncate">
+                  · {t('wizard.draftSavedNote')}
+                </span>
+              )}
+            </div>
+
+            {(() => {
+              const ctaBusy = step === 1 ? classifyingNiche : step === 5 ? submitting : false;
+              const ctaDisabled = Boolean(stepDisabledReason);
+              const ctaLabel =
+                step === 1 && classifyingNiche
+                  ? t('prompt.classifyingNiche')
+                  : step === 5
+                  ? `${t('wizard.generateButton')} · ${quote.total} ${t('common.creditsSuffix')}`
+                  : t('common.next');
+
+              const handleFloatingAction = () => {
+                if (ctaBusy) return;
+                if (ctaDisabled) {
+                  setDisabledTapHint(stepDisabledReason);
+                  return;
+                }
+                setDisabledTapHint(null);
+                if (step === 1) {
+                  void handleSubmitPrompt();
+                } else if (step < 5) {
+                  setStep((s) => s + 1);
+                } else {
+                  void handleGenerate();
+                }
+              };
+
+              return (
+                <button
+                  type="button"
+                  aria-disabled={ctaDisabled || ctaBusy}
+                  onClick={handleFloatingAction}
+                  className={`rounded-full min-h-[46px] px-5 sm:px-6 inline-flex items-center justify-center gap-2 text-sm font-semibold shrink-0 whitespace-nowrap transition-all duration-200 ${
+                    ctaDisabled || ctaBusy
+                      ? 'bg-[#EAE7E3] dark:bg-[#2D2724] text-[#6B6560] dark:text-[#9D958E] border border-[#D9D4CE] dark:border-[#3A322E] cursor-not-allowed opacity-85'
+                      : 'bg-[#FF6A1A] hover:bg-[#E5540A] text-white shadow-sm wizard-action-press cursor-pointer'
+                  }`}
+                >
+                  {ctaBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : null}
+                  <span>{ctaLabel}</span>
+                  {!ctaBusy && <ArrowRight className="w-4 h-4 shrink-0" />}
+                </button>
+              );
+            })()}
+          </div>
         </div>
       </div>
 

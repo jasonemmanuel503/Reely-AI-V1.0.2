@@ -27,6 +27,7 @@ import { getSfxPricing } from '../src/shared/videoPricing.ts';
 import { REFERENCE_UPLOAD_CONFIG } from '../src/shared/referenceConfig.ts';
 import type {
   CharacterConsistencyMode,
+  CustomNicheSpec,
   LengthTier,
   RecipeConfig,
   ReferenceBrief,
@@ -1175,6 +1176,169 @@ export async function resumeStoppedGenerationJob(
   };
 }
 
+export const GENERIC_CUSTOM_NICHE_RECIPE: RecipeConfig = {
+  hook_styles: [
+    {
+      name: 'Bold curiosity opening',
+      pattern: 'Open with a crisp, counter-intuitive observation or vivid scene in the first 3 seconds.',
+      examples: [
+        'Most people walk right past this every day without noticing.',
+        'Here is what actually changes the outcome in the first 10 seconds.',
+      ],
+    },
+  ],
+  structure_beats: [
+    { name: 'Hook', purpose: 'Stop scroll with a clear premise', share_pct: 15 },
+    { name: 'Setup', purpose: 'Establish stakes and concrete detail', share_pct: 25 },
+    { name: 'Development', purpose: 'Deliver crisp, visual escalating points', share_pct: 40 },
+    { name: 'Payoff', purpose: 'Land a memorable takeaway or twist', share_pct: 20 },
+  ],
+  pacing: {
+    words_per_second: 2.5,
+    sentence_length_min: 6,
+    sentence_length_max: 16,
+    seconds_per_scene: 4.5,
+  },
+  narrator: {
+    persona: 'Clear, engaging storyteller tailored cleanly to the topic',
+    tone: 'Confident, grounded, conversational',
+    energy_curve: 'Brisk hook -> focused clarity -> memorable final beat',
+    pause_map: {
+      after_hook_ms: 450,
+      after_emotional_line_ms: 500,
+      before_reveal_ms: 550,
+      final_beat_ms: 600,
+    },
+  },
+  voice_tags: ['conversational', 'clear', 'warm'],
+  visual_mood: {
+    palette: ['rich warm highlights', 'deep balanced contrast', 'natural tones'],
+    lighting: 'Crisp editorial lighting matching the subject matter',
+    camera_language: 'Purposeful framing alternating close details and wide context',
+    symbolic_motifs: ['concrete subject detail', 'clean motion cues'],
+  },
+  allowed_styles: [],
+  character_required: false,
+  max_characters: 2,
+  music_mood: 'Subtle modern cinematic underscore',
+  caption_style: 'bold_pop',
+  motion_defaults: ['slow_zoom_in', 'pan_right', 'slow_zoom_out'],
+  ending_types: ['Sharp reflection', 'Unexpected takeaway'],
+  forbidden: ['cliche filler', 'empty clickbait without payoff'],
+  length_defaults: 60,
+};
+
+export function parseCustomNicheSpec(
+  raw: string | CustomNicheSpec | null | undefined,
+): CustomNicheSpec | null {
+  if (!raw) return null;
+  if (typeof raw === 'object') {
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    if (!name) return null;
+    return {
+      name,
+      description: typeof raw.description === 'string' ? raw.description.trim() : '',
+      parent_niche_id:
+        typeof raw.parent_niche_id === 'string' && raw.parent_niche_id.trim()
+          ? raw.parent_niche_id.trim()
+          : null,
+      rationale: typeof raw.rationale === 'string' ? raw.rationale.trim() : undefined,
+    };
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CustomNicheSpec>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const name = typeof parsed.name === 'string' ? parsed.name.trim() : '';
+    if (!name) return null;
+    return {
+      name,
+      description: typeof parsed.description === 'string' ? parsed.description.trim() : '',
+      parent_niche_id:
+        typeof parsed.parent_niche_id === 'string' && parsed.parent_niche_id.trim()
+          ? parsed.parent_niche_id.trim()
+          : null,
+      rationale: typeof parsed.rationale === 'string' ? parsed.rationale.trim() : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveRecipeForProject(
+  project: {
+    sub_niche_id?: string | null;
+    niche_id?: string | null;
+    custom_niche_json?: string | null;
+  },
+  customNicheInput?: CustomNicheSpec | null,
+  targetDb: Pick<typeof db, 'prepare'> = db,
+): {
+  subNiche: { id: string; slug: string; name: string; config_json: string } | undefined;
+  customNiche: CustomNicheSpec | null;
+  recipe: RecipeConfig | null;
+} {
+  const customNiche = customNicheInput ?? parseCustomNicheSpec(project.custom_niche_json);
+
+  const subId = (project.sub_niche_id ?? '').trim();
+  if (subId) {
+    const subNiche = targetDb
+      .prepare(
+        `SELECT sn.*, r.config_json FROM sub_niches sn
+         JOIN recipes r ON r.sub_niche_id = sn.id AND r.active = 1
+         WHERE sn.id = ? ORDER BY r.version DESC LIMIT 1`,
+      )
+      .get(subId) as { id: string; slug: string; name: string; config_json: string } | undefined;
+    if (subNiche) {
+      return {
+        subNiche,
+        customNiche,
+        recipe: JSON.parse(subNiche.config_json) as RecipeConfig,
+      };
+    }
+  }
+
+  if (customNiche) {
+    const parentNicheId = (customNiche.parent_niche_id ?? project.niche_id ?? '').trim();
+    if (parentNicheId) {
+      const parentSub = targetDb
+        .prepare(
+          `SELECT sn.id, sn.slug, sn.name, r.config_json
+           FROM sub_niches sn
+           JOIN recipes r ON r.sub_niche_id = sn.id AND r.active = 1
+           WHERE sn.niche_id = ? AND sn.active = 1
+           ORDER BY r.version DESC LIMIT 1`,
+        )
+        .get(parentNicheId) as { id: string; slug: string; name: string; config_json: string } | undefined;
+      if (parentSub) {
+        return {
+          subNiche: {
+            id: '',
+            slug: 'custom',
+            name: customNiche.name,
+            config_json: parentSub.config_json,
+          },
+          customNiche,
+          recipe: JSON.parse(parentSub.config_json) as RecipeConfig,
+        };
+      }
+    }
+
+    return {
+      subNiche: {
+        id: '',
+        slug: 'custom',
+        name: customNiche.name,
+        config_json: JSON.stringify(GENERIC_CUSTOM_NICHE_RECIPE),
+      },
+      customNiche,
+      recipe: GENERIC_CUSTOM_NICHE_RECIPE,
+    };
+  }
+
+  return { subNiche: undefined, customNiche: null, recipe: null };
+}
+
 export async function runGenerateReelJob(projectId: string, jobId: string) {
   if (activeGenerationJobs.has(jobId)) {
     return;
@@ -1227,6 +1391,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
           voice_provider?: string | null;
           premium_voice_id?: string | null;
           sfx_enabled?: number | null;
+          custom_niche_json?: string | null;
           status: string;
         }
       | undefined;
@@ -1273,13 +1438,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         ? Math.max(0, Number(jobMeta.credits_reserved))
         : project.credits_quoted;
 
-    const subNiche = db
-      .prepare(
-        `SELECT sn.*, r.config_json FROM sub_niches sn
-         JOIN recipes r ON r.sub_niche_id = sn.id AND r.active = 1
-         WHERE sn.id = ? ORDER BY r.version DESC LIMIT 1`,
-      )
-      .get(project.sub_niche_id) as { id: string; slug: string; name: string; config_json: string } | undefined;
+    const { subNiche, customNiche, recipe } = resolveRecipeForProject(project);
 
     const style = db.prepare('SELECT * FROM styles WHERE id = ?').get(project.style_id) as
       | {
@@ -1334,7 +1493,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       }
     }
 
-    if (!subNiche || !style || !voice || !lang) {
+    if (!subNiche || !recipe || !style || !voice || !lang) {
       if (creditsReserved > 0 && !hasJobSettlementOrRefund(projectId, jobId)) {
         refundCreditsToOriginalLots({
           userId: project.user_id,
@@ -1363,7 +1522,6 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       return;
     }
 
-    const recipe = JSON.parse(subNiche.config_json) as RecipeConfig;
     let state = readGenerationState(project.generation_state_json);
     let geminiCallCount = 0;
 
@@ -1382,7 +1540,9 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       }
       recordJobEvent(projectId, jobId, 'validate', 'pipeline.step_validate', 'running', 8);
 
-      const isPsychOrHorror = project.niche_id === 'niche_psych' || project.niche_id === 'niche_horror';
+      const effectiveParentNicheId = project.niche_id || customNiche?.parent_niche_id || '';
+      const isPsychOrHorror =
+        effectiveParentNicheId === 'niche_psych' || effectiveParentNicheId === 'niche_horror';
       const aspectRatio = normalizeAspectRatio(project.aspect_ratio);
       const visualDensity = normalizeVisualDensity(project.visual_density);
       const sceneCount = getSceneCountForDuration(project.length_tier, visualDensity);
@@ -1464,11 +1624,15 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         if (!bestHook) {
           const stepStart = Date.now();
           recordJobEvent(projectId, jobId, 'hooks', 'pipeline.step_hooks', 'running', 24);
+          const customNichePrompt = customNiche
+            ? { name: customNiche.name, description: customNiche.description }
+            : null;
           const hookResult = await generateBestHook({
             topic: project.topic,
             subNicheName: subNiche.name,
             languageName: lang.name,
             recipe,
+            customNiche: customNichePrompt,
             referenceContext: refContext,
             abortSignal: controller.signal,
           });
@@ -1495,6 +1659,9 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         if (!generatedScript) {
           const stepStart = Date.now();
           recordJobEvent(projectId, jobId, 'script', 'pipeline.step_script', 'running', 36);
+          const customNichePrompt = customNiche
+            ? { name: customNiche.name, description: customNiche.description }
+            : null;
           if (project.length_tier > LONG_SCRIPT_THRESHOLD_S) {
             const longForm = await generateLongFormScript({
               hook: bestHook,
@@ -1502,6 +1669,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
               durationSeconds: project.length_tier,
               languageName: lang.name,
               recipe,
+              customNiche: customNichePrompt,
               aspectRatio,
               referenceContext: refContext,
               abortSignal: controller.signal,
@@ -1515,6 +1683,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
               durationSeconds: project.length_tier,
               languageName: lang.name,
               recipe,
+              customNiche: customNichePrompt,
               aspectRatio,
               visualDensity,
               referenceContext: refContext,
@@ -1656,8 +1825,8 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
             })),
             characterMode,
             keyScenesShare,
-            isHorror: subNiche.slug === 'midnight-mystery',
-            isPsychology: project.niche_id === 'niche_psych',
+            isHorror: subNiche.slug === 'midnight-mystery' || effectiveParentNicheId === 'niche_horror',
+            isPsychology: effectiveParentNicheId === 'niche_psych',
             recipe,
             referenceContext: refContext,
             abortSignal: controller.signal,
@@ -1810,8 +1979,8 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
             })),
             characterMode,
             keyScenesShare,
-            isHorror: subNiche.slug === 'midnight-mystery',
-            isPsychology: project.niche_id === 'niche_psych',
+            isHorror: subNiche.slug === 'midnight-mystery' || effectiveParentNicheId === 'niche_horror',
+            isPsychology: effectiveParentNicheId === 'niche_psych',
             recipe,
             referenceContext: refContext,
             abortSignal: controller.signal,

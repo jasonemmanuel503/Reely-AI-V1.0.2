@@ -61,6 +61,7 @@ import {
   TRANSITION_PRESETS,
   type AddonsCatalogConfig,
   type CharacterConsistencyMode,
+  type CustomNicheSpec,
   type MotionPreset,
   type RecipeConfig,
   type ReferenceImageMode,
@@ -115,9 +116,11 @@ import {
   isPremiumVoiceEnabled,
   isSfxEnabled,
   isVideoEnabled,
+  listCustomNicheSuggestions,
   listVideoClipsForProject,
   listVideoCostLedger,
   listVideoScenesForProject,
+  recordAcceptedCustomNicheSuggestion,
   recordPromptEnhanceUsage,
   refundCreditsToOriginalLots,
   reserveCredits,
@@ -1447,14 +1450,33 @@ app.post('/api/ai/idea-suggestions', requireAuth, rateLimit(20), async (req, res
   }
 });
 
-// Infer best niche_id and sub_niche_id from a reel idea prompt
+// Infer best niche_id and sub_niche_id from a reel idea prompt, or propose a new custom niche
 app.post('/api/ai/classify-niche', requireAuth, rateLimit(30), async (req, res) => {
   const schema = z.object({
-    idea: z.string().min(2).max(1000),
+    idea: z.string().max(1000).optional().default(''),
+    instructions: z.string().max(500).optional(),
+    attachment_briefs: z
+      .array(
+        z.object({
+          summary: z.string().max(500).optional(),
+          key_facts: z.array(z.string().max(240)).max(8).optional(),
+          tone: z.string().max(120).optional(),
+        }),
+      )
+      .max(6)
+      .optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    return res.status(400).json({ niche_id: null, sub_niche_id: null });
+    return res.status(400).json({ niche_id: null, sub_niche_id: null, match: null, suggestion: null });
+  }
+
+  const trimmedIdea = parsed.data.idea.trim();
+  const hasBriefs = Boolean(
+    parsed.data.attachment_briefs?.some((b) => Boolean(b.summary?.trim()) || (b.key_facts?.length ?? 0) > 0),
+  );
+  if (trimmedIdea.length < 2 && !hasBriefs) {
+    return res.status(400).json({ niche_id: null, sub_niche_id: null, match: null, suggestion: null });
   }
 
   const niches = db
@@ -1465,7 +1487,7 @@ app.post('/api/ai/classify-niche', requireAuth, rateLimit(30), async (req, res) 
     .all() as Array<{ id: string; niche_id: string; name: string; description: string }>;
 
   if (niches.length === 0) {
-    return res.json({ niche_id: null, sub_niche_id: null });
+    return res.json({ niche_id: null, sub_niche_id: null, match: null, suggestion: null });
   }
 
   const catalogForAi = niches.map((n) => ({
@@ -1477,36 +1499,59 @@ app.post('/api/ai/classify-niche', requireAuth, rateLimit(30), async (req, res) 
       .map((sn) => ({ id: sn.id, name: sn.name, description: sn.description })),
   }));
 
+  const confidenceThreshold = getVideoPricingSettings().niche_match_confidence_threshold;
+
   try {
     const raw = await classifyIdeaNiche({
-      idea: parsed.data.idea.trim(),
+      idea: trimmedIdea,
+      attachment_briefs: parsed.data.attachment_briefs,
+      instructions: parsed.data.instructions,
       niches: catalogForAi,
+      confidenceThreshold,
     });
 
-    const validSub = raw.sub_niche_id
-      ? subNiches.find((sn) => sn.id === raw.sub_niche_id)
-      : undefined;
-    const validNiche = raw.niche_id
-      ? niches.find((n) => n.id === raw.niche_id)
-      : undefined;
+    if (raw.match) {
+      const validSub = raw.match.sub_niche_id
+        ? subNiches.find((sn) => sn.id === raw.match?.sub_niche_id)
+        : undefined;
+      const validNiche = niches.find((n) => n.id === (validSub?.niche_id ?? raw.match?.niche_id));
+      if (validNiche) {
+        const firstSub = validSub ?? subNiches.find((sn) => sn.niche_id === validNiche.id);
+        return res.json({
+          niche_id: validNiche.id,
+          sub_niche_id: firstSub?.id ?? null,
+          match: {
+            niche_id: validNiche.id,
+            sub_niche_id: firstSub?.id ?? null,
+            confidence: raw.match.confidence,
+            rationale: raw.match.rationale,
+          },
+          suggestion: null,
+        });
+      }
+    }
 
-    if (validSub) {
+    if (raw.suggestion) {
+      const validParent = raw.suggestion.parent_niche_id
+        ? niches.find((n) => n.id === raw.suggestion?.parent_niche_id)
+        : undefined;
       return res.json({
-        niche_id: validSub.niche_id,
-        sub_niche_id: validSub.id,
+        niche_id: null,
+        sub_niche_id: null,
+        match: null,
+        suggestion: {
+          name: raw.suggestion.name,
+          description: raw.suggestion.description,
+          parent_niche_id: validParent?.id ?? null,
+          rationale: raw.suggestion.rationale,
+        },
       });
     }
-    if (validNiche) {
-      const firstSub = subNiches.find((sn) => sn.niche_id === validNiche.id);
-      return res.json({
-        niche_id: validNiche.id,
-        sub_niche_id: firstSub?.id ?? null,
-      });
-    }
-    return res.json({ niche_id: null, sub_niche_id: null });
+
+    return res.json({ niche_id: null, sub_niche_id: null, match: null, suggestion: null });
   } catch (err) {
     console.warn('[classify-niche] fallback to no preselection:', err instanceof Error ? err.message : String(err));
-    return res.json({ niche_id: null, sub_niche_id: null });
+    return res.json({ niche_id: null, sub_niche_id: null, match: null, suggestion: null });
   }
 });
 
@@ -2821,8 +2866,17 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
   const schema = z.object({
     request_id: z.string().min(8).max(120).optional(),
     title: z.string().max(100).optional(),
-    niche_id: z.string(),
-    sub_niche_id: z.string(),
+    niche_id: z.string().max(80).optional().default(''),
+    sub_niche_id: z.string().max(80).optional().default(''),
+    custom_niche: z
+      .object({
+        name: z.string().trim().min(2).max(60),
+        description: z.string().trim().max(240).optional().default(''),
+        parent_niche_id: z.string().max(80).nullable().optional(),
+        rationale: z.string().trim().max(240).optional(),
+      })
+      .nullable()
+      .optional(),
     reel_language: z.string().min(2).max(5),
     topic: z.string().max(500).optional().default(''),
     style_id: z.string(),
@@ -2864,6 +2918,37 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
   const isCustomNarration = d.narration_source === 'custom';
   if (!isCustomNarration && d.topic.trim().length < 3) {
     return res.status(400).json({ errorKey: 'pipeline.errorGeneric' });
+  }
+
+  let resolvedNicheId = d.niche_id.trim();
+  let resolvedSubNicheId = d.sub_niche_id.trim();
+  let sanitizedCustomNiche: CustomNicheSpec | null = null;
+
+  if (d.custom_niche && (!resolvedNicheId || !resolvedSubNicheId)) {
+    const parentCandidate = d.custom_niche.parent_niche_id?.trim() || null;
+    const validParent = parentCandidate
+      ? (db.prepare('SELECT id FROM niches WHERE id = ? AND active = 1').get(parentCandidate) as { id: string } | undefined)
+      : undefined;
+    sanitizedCustomNiche = {
+      name: d.custom_niche.name.trim(),
+      description: d.custom_niche.description?.trim() ?? '',
+      parent_niche_id: validParent?.id ?? null,
+      rationale: d.custom_niche.rationale?.trim(),
+    };
+    resolvedNicheId = '';
+    resolvedSubNicheId = '';
+  } else {
+    if (!resolvedNicheId || !resolvedSubNicheId) {
+      return res.status(400).json({ errorKey: 'pipeline.errorGeneric' });
+    }
+    const validSub = db
+      .prepare('SELECT id, niche_id FROM sub_niches WHERE id = ? AND active = 1')
+      .get(resolvedSubNicheId) as { id: string; niche_id: string } | undefined;
+    if (!validSub) {
+      return res.status(400).json({ errorKey: 'pipeline.errorGeneric' });
+    }
+    resolvedNicheId = validSub.niche_id;
+    resolvedSubNicheId = validSub.id;
   }
   const clientRequestId = d.request_id?.trim() || null;
 
@@ -3144,7 +3229,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
       const resolvedVoiceProvider: VoiceProvider = useElevenV3 ? 'eleven_v3' : 'gemini';
       db.prepare(
         `INSERT INTO projects (
-          id, user_id, title, niche_id, sub_niche_id, recipe_version, reel_language, topic,
+          id, user_id, title, niche_id, sub_niche_id, custom_niche_json, recipe_version, reel_language, topic,
           style_id, character_id, character_ids_json, character_mode, voice_id, voice_provider,
           premium_voice_id, sfx_enabled, voice_speed,
           music_track_id, caption_preset, length_tier, aspect_ratio, visual_density, status,
@@ -3153,13 +3238,14 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
           narration_duration_ms, narration_transcript, narration_word_timings_json,
           talking_character_enabled, lipsync_model, lipsync_consent_confirmed, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'creating', ?, ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'creating', ?, ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         projectId,
         user.id,
         derivedTitle,
-        d.niche_id,
-        d.sub_niche_id,
+        resolvedNicheId,
+        resolvedSubNicheId,
+        sanitizedCustomNiche ? JSON.stringify(sanitizedCustomNiche) : null,
         effectiveReelLanguage,
         effectiveTopic,
         d.style_id,
@@ -3193,6 +3279,15 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
         now,
         now
       );
+
+      if (sanitizedCustomNiche) {
+        recordAcceptedCustomNicheSuggestion({
+          name: sanitizedCustomNiche.name,
+          description: sanitizedCustomNiche.description,
+          parent_niche_id: sanitizedCustomNiche.parent_niche_id ?? null,
+          idea: effectiveTopic,
+        });
+      }
 
       db.prepare(
         `INSERT INTO jobs (id, project_id, kind, type, status, current_step, message_key, progress_pct, progress, completed_units, total_units, attempts, last_heartbeat_at, created_at, updated_at)
@@ -6647,6 +6742,7 @@ app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
       clientErrors,
       settings,
       auditLog,
+      customNicheSuggestions: listCustomNicheSuggestions(),
       lipsync: getLipSyncCatalogConfig({
         includeWholesale: true,
         unitCosts: unitCosts as unknown as Record<string, number>,
