@@ -1,0 +1,102 @@
+{
+  "id": "showcase_beauty_skincare_v1",
+  "version": 1,
+  "category": "beauty_skincare",
+  "ad_type": "showcase",
+  "title": "Beauty & Skincare — Product Showcase",
+  "enabled_by_default": true,
+  "duration_options": [15, 20, 30],
+  "shot_templates": [
+    {
+      "role": "hook_reveal",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Glossy vanity or sunlit stone pedestal reveal showcasing bottle silhouette and pristine label."
+    },
+    {
+      "role": "orbit_360",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "orbit_left",
+      "composition_notes": "Silky glass-catching arc highlighting cap finish, dropper/pump silhouette, and serum clarity."
+    },
+    {
+      "role": "macro_detail",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 3,
+      "recommended_camera": "macro_slide",
+      "composition_notes": "Close texture pass on embossed foil, pump nozzle, or clean cream swatch beside the jar."
+    },
+    {
+      "role": "feature_highlight",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "top_down_tilt",
+      "composition_notes": "Refracted water droplets or botanical accent framing key skincare ritual feel without obscuring label."
+    },
+    {
+      "role": "context_scene",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "parallax",
+      "composition_notes": "Warm morning travertine bathroom shelf with soft linen shadows and clean foreground focus."
+    },
+    {
+      "role": "cta_packshot",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "pull_back_reveal",
+      "composition_notes": "Centered cosmetic packshot standing upright on neutral pedestal inside UI safe zone."
+    }
+  ],
+  "camera_moves": [
+    "push_in",
+    "orbit_left",
+    "orbit_right",
+    "macro_slide",
+    "top_down_tilt",
+    "pull_back_reveal"
+  ],
+  "lighting_options": [
+    "clean_studio",
+    "warm_lifestyle",
+    "dark_premium",
+    "bright_outdoor"
+  ],
+  "positive_fragments": [
+    "product centred with razor-sharp label typography fidelity",
+    "soft specular glass highlights and clean cosmetic reflections",
+    "keep bottle proportions cap shape and tint identical",
+    "commercial skincare campaign lighting"
+  ],
+  "negative_fragments": [
+    "no embedded ad text overlays in generated scene",
+    "no extra logos or invented cosmetic brand marks",
+    "no smudged illegible packaging text",
+    "no medical promises or syringe imagery"
+  ],
+  "overlay_defaults": {
+    "animation": "fade",
+    "end_card_duration_sec": 2.5,
+    "cta_by_language": {
+      "en": "Glow starts here — Order now",
+      "fr": "Éclat naturel — Commandez"
+    }
+  },
+  "voice_style_by_language": {
+    "en": "Warm, reassuring, modern skincare specialist voice with gentle brightness and clear articulation.",
+    "fr": "Voix douce, rassurante et lumineuse, articulation soignée et ton conseil beauté authentique."
+  },
+  "music_mood_tags": ["calm", "warm", "premium"],
+  "qa_checklist_extra": [
+    "Check bottle label spelling, cap shape, pump or dropper nozzle fidelity",
+    "Verify liquid tint and packaging opacity match uploaded product photos"
+  ]
+}

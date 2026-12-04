@@ -1,0 +1,185 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-accent-50: #FFF4EC;
+  --color-accent-100: #FFE4D1;
+  --color-accent-300: #FFB27A;
+  --color-accent-500: #FF6A1A;
+  --color-accent-600: #E5540A;
+  --color-accent-700: #B8420A;
+
+  --color-canvas: #FAFAF9;
+  --color-surface: #FFFFFF;
+  --color-hairline: #EAE7E3;
+  --color-ink: #1C1917;
+  --color-muted: #6B6560;
+
+  --color-success: #16A34A;
+  --color-warning: #D97706;
+  --color-danger: #DC2626;
+  --color-info: #2563EB;
+}
+
+:root {
+  color-scheme: light;
+  --reely-accent-50: #FFF4EC;
+  --reely-accent-100: #FFE4D1;
+  --reely-accent-300: #FFB27A;
+  --reely-accent-500: #FF6A1A;
+  --reely-accent-600: #E5540A;
+  --reely-accent-700: #B8420A;
+  --reely-canvas: #FAFAF9;
+  --reely-surface: #FFFFFF;
+  --reely-border: #EAE7E3;
+  --reely-ink: #1C1917;
+  --reely-muted: #6B6560;
+}
+
+.dark {
+  color-scheme: dark;
+  --reely-accent-50: #2A1810;
+  --reely-accent-100: #3D2114;
+  --reely-accent-300: #FFB27A;
+  --reely-accent-500: #FF6A1A;
+  --reely-accent-600: #E5540A;
+  --reely-accent-700: #FF8C4C;
+  --reely-canvas: #0B0A09;
+  --reely-surface: #171412;
+  --reely-border: #2D2724;
+  --reely-ink: #FAF8F6;
+  --reely-muted: #B0A8A2;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--reely-canvas);
+  color: var(--reely-ink);
+  overflow-x: hidden;
+}
+
+.dark body {
+  background-color: #0B0A09;
+  background-image:
+    radial-gradient(920px 540px at 88% -8%, rgba(255, 106, 26, 0.11), transparent 62%),
+    radial-gradient(720px 460px at 8% 12%, rgba(184, 66, 10, 0.07), transparent 58%),
+    linear-gradient(180deg, #0B0A09 0%, #141110 55%, #0E0C0B 100%);
+  background-attachment: fixed;
+  color: #FAF8F6;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@keyframes reely-border-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.prompt-border-shell {
+  position: relative;
+  overflow: hidden;
+  padding: 2px;
+  border-radius: 1.5rem;
+  background-color: #EAE7E3;
+  transition: box-shadow 220ms ease;
+}
+
+.prompt-border-shell.is-focused {
+  box-shadow: 0 10px 30px -12px rgba(255, 106, 26, 0.28);
+}
+
+.prompt-border-shell.is-listening {
+  box-shadow: 0 12px 34px -10px rgba(229, 84, 10, 0.42);
+}
+
+.prompt-border-wave {
+  position: absolute;
+  inset: -120%;
+  pointer-events: none;
+  will-change: transform;
+  background: conic-gradient(
+    from 0deg,
+    rgba(234, 231, 227, 0.4) 0deg,
+    rgba(255, 178, 122, 0.75) 65deg,
+    #FF6A1A 125deg,
+    #FFB27A 180deg,
+    rgba(234, 231, 227, 0.4) 245deg,
+    rgba(229, 84, 10, 0.65) 310deg,
+    rgba(234, 231, 227, 0.4) 360deg
+  );
+  opacity: 0.45;
+  animation: reely-border-spin 14s linear infinite;
+}
+
+.prompt-border-shell.is-focused .prompt-border-wave {
+  opacity: 0.9;
+  animation-duration: 6s;
+}
+
+.prompt-border-shell.is-listening .prompt-border-wave {
+  opacity: 1;
+  animation-duration: 3s;
+}
+
+.dark .prompt-border-shell {
+  background-color: #2D2724;
+}
+
+.dark .prompt-border-shell.is-focused {
+  box-shadow: 0 12px 32px -10px rgba(255, 106, 26, 0.35);
+}
+
+.dark .prompt-border-wave {
+  background: conic-gradient(
+    from 0deg,
+    rgba(45, 39, 36, 0.5) 0deg,
+    rgba(255, 140, 76, 0.72) 65deg,
+    #FF6A1A 125deg,
+    #FFB27A 180deg,
+    rgba(45, 39, 36, 0.5) 245deg,
+    rgba(229, 84, 10, 0.7) 310deg,
+    rgba(45, 39, 36, 0.5) 360deg
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .prompt-border-wave {
+    animation: none !important;
+    background: none !important;
+    opacity: 0 !important;
+  }
+
+  .prompt-border-shell.is-focused,
+  .prompt-border-shell.is-listening {
+    background-color: #FF6A1A;
+  }
+}
+

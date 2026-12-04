@@ -1,0 +1,102 @@
+{
+  "id": "showcase_fashion_shoes_v1",
+  "version": 1,
+  "category": "fashion_shoes",
+  "ad_type": "showcase",
+  "title": "Fashion & Shoes — Product Showcase",
+  "enabled_by_default": true,
+  "duration_options": [15, 20, 30],
+  "shot_templates": [
+    {
+      "role": "hook_reveal",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "pull_back_reveal",
+      "composition_notes": "Hero three-quarter angle showing silhouette, sole/hem drape, and crisp edge lighting."
+    },
+    {
+      "role": "orbit_360",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "orbit_right",
+      "composition_notes": "Smooth partial orbit across side profile highlighting posture, trim, and silhouette balance."
+    },
+    {
+      "role": "macro_detail",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 3,
+      "recommended_camera": "macro_slide",
+      "composition_notes": "Tight surface slide capturing stitching, weave texture, clasp, or outsole tread."
+    },
+    {
+      "role": "feature_highlight",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Editorial spotlight frame isolating heel support, closure, collar, or fabric finish."
+    },
+    {
+      "role": "context_scene",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "parallax",
+      "composition_notes": "Refined boutique plinth or warm stone terrace setting keeping the product unobstructed and dominant."
+    },
+    {
+      "role": "cta_packshot",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Centered clean packshot inside central safe zone leaving clean breathing room top and bottom for price and CTA."
+    }
+  ],
+  "camera_moves": [
+    "orbit_left",
+    "orbit_right",
+    "push_in",
+    "pull_back_reveal",
+    "macro_slide",
+    "parallax"
+  ],
+  "lighting_options": [
+    "clean_studio",
+    "warm_lifestyle",
+    "dark_premium",
+    "bright_outdoor"
+  ],
+  "positive_fragments": [
+    "product centred in clean safe framing",
+    "keep exact garment or footwear proportions, stitching lines, and brand markings",
+    "tactile high-resolution fabric leather or suede texture",
+    "commercial lookbook studio photography aesthetic"
+  ],
+  "negative_fragments": [
+    "no embedded text in frame",
+    "no extra logos or competing shoe/clothing brand marks",
+    "no warped soles, distorted heels, or extra straps",
+    "no cluttered background props obscuring edges"
+  ],
+  "overlay_defaults": {
+    "animation": "slide",
+    "end_card_duration_sec": 2.5,
+    "cta_by_language": {
+      "en": "Order yours today",
+      "fr": "Commandez maintenant"
+    }
+  },
+  "voice_style_by_language": {
+    "en": "Confident editorial fashion presenter tone, crisp diction, upbeat natural pacing.",
+    "fr": "Ton éditorial mode confiant et chaleureux, diction nette, rythme dynamique et naturel."
+  },
+  "music_mood_tags": ["upbeat", "premium", "energetic"],
+  "qa_checklist_extra": [
+    "Check shoe pair symmetry, eyelets, sole thickness, and strap count",
+    "Verify garment collar, buttons, zippers, and fabric pattern match reference photos"
+  ]
+}

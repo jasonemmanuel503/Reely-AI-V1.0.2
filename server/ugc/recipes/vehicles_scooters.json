@@ -1,0 +1,102 @@
+{
+  "id": "showcase_vehicles_scooters_v1",
+  "version": 1,
+  "category": "vehicles_scooters",
+  "ad_type": "showcase",
+  "title": "Vehicles & Scooters — Product Showcase",
+  "enabled_by_default": true,
+  "duration_options": [15, 20, 30],
+  "shot_templates": [
+    {
+      "role": "hook_reveal",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "pull_back_reveal",
+      "composition_notes": "Dynamic low-angle three-quarter reveal on clean asphalt or showroom floor showing full stance and wheel count."
+    },
+    {
+      "role": "orbit_360",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 5,
+      "recommended_camera": "orbit_left",
+      "composition_notes": "Smooth showroom arc across full wheelbase keeping mirrors, fenders, lights, and badge faithful."
+    },
+    {
+      "role": "macro_detail",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 3,
+      "recommended_camera": "macro_slide",
+      "composition_notes": "Macro slider across alloy rim spokes, disc brake caliper, LED headlamp, or stitched saddle."
+    },
+    {
+      "role": "feature_highlight",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Focused push toward cockpit cluster, handlebar controls, suspension fork, or grille."
+    },
+    {
+      "role": "context_scene",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "parallax",
+      "composition_notes": "Clean sunlit boulevard pullover or modern architectural courtyard with full vehicle uncropped."
+    },
+    {
+      "role": "cta_packshot",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Stately parked three-quarter packshot centered in vertical safe zone for offer price and WhatsApp CTA."
+    }
+  ],
+  "camera_moves": [
+    "orbit_left",
+    "orbit_right",
+    "pull_back_reveal",
+    "push_in",
+    "macro_slide",
+    "parallax"
+  ],
+  "lighting_options": [
+    "bright_outdoor",
+    "dark_premium",
+    "clean_studio",
+    "warm_lifestyle"
+  ],
+  "positive_fragments": [
+    "full vehicle or scooter centred with clear wheel contact on ground",
+    "keep exact wheel count wheelbase proportions mirrors and headlamp shape",
+    "authentic automotive paint reflection and tire tread crispness",
+    "clean automotive showroom or open boulevard lighting"
+  ],
+  "negative_fragments": [
+    "no embedded license plate ad banners or generated text",
+    "no extra logos or swapped vehicle badge emblem",
+    "no extra wheels, oval tires, missing handlebars, or bent frame",
+    "no crowds or traffic blocking the vehicle"
+  ],
+  "overlay_defaults": {
+    "animation": "slide",
+    "end_card_duration_sec": 2.5,
+    "cta_by_language": {
+      "en": "Book a viewing today",
+      "fr": "Réservez un essai"
+    }
+  },
+  "voice_style_by_language": {
+    "en": "Authoritative, crisp automotive showcase voice with clear energetic confidence.",
+    "fr": "Voix automobile dynamique, assurée et précise, mettant en valeur fiabilité et style."
+  },
+  "music_mood_tags": ["energetic", "premium", "upbeat"],
+  "qa_checklist_extra": [
+    "Verify exact wheel count and wheelbase proportions match the vehicle or scooter in reference photos",
+    "Check mirrors, handlebars/steering wheel, headlamps, and bodywork alignment for zero geometric warping"
+  ]
+}

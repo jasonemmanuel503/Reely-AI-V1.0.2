@@ -1,0 +1,102 @@
+{
+  "id": "showcase_phones_electronics_v1",
+  "version": 1,
+  "category": "phones_electronics",
+  "ad_type": "showcase",
+  "title": "Phones & Electronics — Product Showcase",
+  "enabled_by_default": true,
+  "duration_options": [15, 20, 30],
+  "shot_templates": [
+    {
+      "role": "hook_reveal",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "pull_back_reveal",
+      "composition_notes": "Sleek rim-lit tech reveal floating above brushed anodized aluminum surface."
+    },
+    {
+      "role": "orbit_360",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "orbit_left",
+      "composition_notes": "Precision bevel orbit showcasing thin chassis profile, camera bump geometry, and port alignment."
+    },
+    {
+      "role": "macro_detail",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 3,
+      "recommended_camera": "macro_slide",
+      "composition_notes": "Tight lateral slide across camera lenses, speaker grille, tactile buttons, or hinge finish."
+    },
+    {
+      "role": "feature_highlight",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Clean display glow or acoustic mesh spotlight keeping hardware edges sharp and undistorted."
+    },
+    {
+      "role": "context_scene",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "parallax",
+      "composition_notes": "Minimal modern creator desk setup in soft architectural daylight."
+    },
+    {
+      "role": "cta_packshot",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Upright centered hero silhouette inside vertical safe zone with clean studio reflection."
+    }
+  ],
+  "camera_moves": [
+    "orbit_left",
+    "orbit_right",
+    "push_in",
+    "pull_back_reveal",
+    "macro_slide",
+    "parallax"
+  ],
+  "lighting_options": [
+    "dark_premium",
+    "clean_studio",
+    "warm_lifestyle",
+    "bright_outdoor"
+  ],
+  "positive_fragments": [
+    "product centred with sharp industrial design edges",
+    "keep exact camera lens count, port layout, and chassis proportions",
+    "clean anodized metal and anti-reflective glass highlights",
+    "flagship tech commercial lighting"
+  ],
+  "negative_fragments": [
+    "no embedded specs text or UI watermarks in frame",
+    "no extra logos or altered brand emblem",
+    "no warped screen edges, duplicate lenses, or bent chassis",
+    "no cables tangling across the product"
+  ],
+  "overlay_defaults": {
+    "animation": "slide",
+    "end_card_duration_sec": 2.5,
+    "cta_by_language": {
+      "en": "Upgrade your setup",
+      "fr": "Passez au niveau supérieur"
+    }
+  },
+  "voice_style_by_language": {
+    "en": "Sharp, knowledgeable tech reviewer tone, confident pace, clear pronunciation of features.",
+    "fr": "Ton tech moderne, précis et dynamique, rythme maîtrisé et voix claire."
+  },
+  "music_mood_tags": ["energetic", "premium", "upbeat"],
+  "qa_checklist_extra": [
+    "Count rear camera lenses, ports, speakers, and physical buttons against reference photos",
+    "Verify rectangular screen geometry has straight edges and zero bezel warping"
+  ]
+}

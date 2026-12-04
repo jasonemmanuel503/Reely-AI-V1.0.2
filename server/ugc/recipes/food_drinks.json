@@ -1,0 +1,102 @@
+{
+  "id": "showcase_food_drinks_v1",
+  "version": 1,
+  "category": "food_drinks",
+  "ad_type": "showcase",
+  "title": "Food & Drinks — Product Showcase",
+  "enabled_by_default": true,
+  "duration_options": [15, 20, 30],
+  "shot_templates": [
+    {
+      "role": "hook_reveal",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Appetizing close hero reveal on wooden table or cool slate with crisp freshness cues."
+    },
+    {
+      "role": "macro_detail",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 3,
+      "recommended_camera": "macro_slide",
+      "composition_notes": "Tempting close detail on condensation droplets, crisp crust, glaze, or packaging emblem."
+    },
+    {
+      "role": "orbit_360",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "orbit_right",
+      "composition_notes": "Dynamic arc around packaged snack, bottle, or plated dish keeping front branding readable."
+    },
+    {
+      "role": "feature_highlight",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "top_down_tilt",
+      "composition_notes": "Overhead tilt highlighting real ingredients and portion presentation around the product."
+    },
+    {
+      "role": "context_scene",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "parallax",
+      "composition_notes": "Vibrant bistro or sunny kitchen counter atmosphere with clean depth separation."
+    },
+    {
+      "role": "cta_packshot",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "pull_back_reveal",
+      "composition_notes": "Crisp centered packshot or serving hero inside central safe zone ready for offer badge."
+    }
+  ],
+  "camera_moves": [
+    "push_in",
+    "macro_slide",
+    "orbit_left",
+    "orbit_right",
+    "top_down_tilt",
+    "pull_back_reveal"
+  ],
+  "lighting_options": [
+    "warm_lifestyle",
+    "clean_studio",
+    "bright_outdoor",
+    "dark_premium"
+  ],
+  "positive_fragments": [
+    "product centred and mouthwatering crisp color vibrancy",
+    "keep packaging seal shape and label colors accurate",
+    "natural appetite-appeal backlighting and fresh condensation or steam",
+    "clean artisanal table surface"
+  ],
+  "negative_fragments": [
+    "no embedded text banners in frame",
+    "no extra logos or unrelated beverage/food labels",
+    "no deformed utensils, melted packaging, or unnatural plastic textures",
+    "no messy crumbs cluttering center frame"
+  ],
+  "overlay_defaults": {
+    "animation": "slide",
+    "end_card_duration_sec": 2.5,
+    "cta_by_language": {
+      "en": "Taste it fresh today",
+      "fr": "Commandez votre pack"
+    }
+  },
+  "voice_style_by_language": {
+    "en": "Warm, appetizing, energetic narrator voice with crisp enthusiasm and natural flow.",
+    "fr": "Voix gourmande, chaleureuse et rythmée, qui donne immédiatement envie de goûter."
+  },
+  "music_mood_tags": ["upbeat", "warm", "energetic"],
+  "qa_checklist_extra": [
+    "Check jar/bottle shape, packaging artwork consistency, and natural appetizing food colors",
+    "Verify no deformed cutlery or hallucinated extra brand labels"
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "id": "showcase_home_kitchen_v1",
+  "version": 1,
+  "category": "home_kitchen",
+  "ad_type": "showcase",
+  "title": "Home & Kitchen — Product Showcase",
+  "enabled_by_default": true,
+  "duration_options": [15, 20, 30],
+  "shot_templates": [
+    {
+      "role": "hook_reveal",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "pull_back_reveal",
+      "composition_notes": "Bright countertop hero reveal framed cleanly against marble or warm oak cabinetry."
+    },
+    {
+      "role": "orbit_360",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "orbit_right",
+      "composition_notes": "Balanced arc around appliance or home piece showing ergonomic handle, lid, and base footprint."
+    },
+    {
+      "role": "macro_detail",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 3,
+      "recommended_camera": "macro_slide",
+      "composition_notes": "Close slider view on stainless steel dial, ceramic glaze, brass hinge, or stitched weave."
+    },
+    {
+      "role": "feature_highlight",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Crisp focal pass isolating lid seal, control knob, spout, or modular compartment."
+    },
+    {
+      "role": "context_scene",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "top_down_tilt",
+      "composition_notes": "Tidy minimalist sunlit kitchen island or living space backdrop keeping focus squarely on the item."
+    },
+    {
+      "role": "cta_packshot",
+      "min_seconds": 3,
+      "max_seconds": 5,
+      "default_seconds": 4,
+      "recommended_camera": "push_in",
+      "composition_notes": "Clean centered studio packshot leaving top and bottom UI safe margins completely clear."
+    }
+  ],
+  "camera_moves": [
+    "pull_back_reveal",
+    "orbit_right",
+    "orbit_left",
+    "macro_slide",
+    "push_in",
+    "top_down_tilt"
+  ],
+  "lighting_options": [
+    "warm_lifestyle",
+    "clean_studio",
+    "bright_outdoor",
+    "dark_premium"
+  ],
+  "positive_fragments": [
+    "product centred on tidy countertop",
+    "keep appliance dial markings handle curvature and material texture consistent",
+    "soft natural window daylight and crisp interior shadows",
+    "architectural home catalog framing"
+  ],
+  "negative_fragments": [
+    "no embedded text captions inside generated scene",
+    "no extra logos or altered brand nameplate",
+    "no distorted knobs, crooked handles, or extra power cords",
+    "no kitchen sink clutter or distracting bystanders"
+  ],
+  "overlay_defaults": {
+    "animation": "fade",
+    "end_card_duration_sec": 2.5,
+    "cta_by_language": {
+      "en": "Upgrade your home",
+      "fr": "Équipez votre maison"
+    }
+  },
+  "voice_style_by_language": {
+    "en": "Friendly, trustworthy everyday home expert voice with steady warm clarity.",
+    "fr": "Voix chaleureuse, fiable et claire, style démonstration maison moderne."
+  },
+  "music_mood_tags": ["warm", "calm", "upbeat"],
+  "qa_checklist_extra": [
+    "Check handle count, spout orientation, lid fit, and control dial symmetry",
+    "Verify clean materials (brushed steel, ceramic, wood grain) with zero melting edges"
+  ]
+}
