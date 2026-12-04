@@ -259,7 +259,12 @@ async function withSceneRetry<T>(
         throw err;
       }
       const classified = classifyGeminiError(err, 'image');
-      if (classified.code === 'AI_NOT_CONFIGURED' || attempt >= maxAttempts) {
+      if (
+        classified.code === 'AI_NOT_CONFIGURED' ||
+        classified.code === 'AI_PERMISSION_DENIED' ||
+        classified.code === 'AI_FILE_TOO_LARGE' ||
+        attempt >= maxAttempts
+      ) {
         throw err;
       }
       const rateLimited = isRateLimitOrQuotaError(err);
@@ -2509,9 +2514,11 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         const errKey =
           classified.code === 'AI_NOT_CONFIGURED'
             ? 'pipeline.errorAiNotConfigured'
-            : classified.code === 'QUOTA_EXCEEDED'
-              ? 'pipeline.errorQuotaExceeded'
-              : 'pipeline.errorTtsFailed';
+            : classified.code === 'AI_PERMISSION_DENIED'
+              ? 'pipeline.errorAiPermissionDenied'
+              : classified.code === 'QUOTA_EXCEEDED'
+                ? 'pipeline.errorQuotaExceeded'
+                : 'pipeline.errorTtsFailed';
         throw Object.assign(new Error('ALL_SCENE_TTS_FAILED'), { errorKey: errKey });
       }
 
@@ -3471,11 +3478,17 @@ export async function regenerateSingleScene(params: {
     const errorKey =
       classified.code === 'AI_NOT_CONFIGURED'
         ? 'pipeline.errorAiNotConfigured'
-        : classified.code === 'QUOTA_EXCEEDED'
-          ? 'pipeline.errorQuotaExceeded'
-          : params.regenerateVisual
-            ? 'pipeline.errorImageFailed'
-            : 'pipeline.errorTtsFailed';
+        : classified.code === 'AI_PERMISSION_DENIED'
+          ? 'pipeline.errorAiPermissionDenied'
+          : classified.code === 'AI_MODEL_UNAVAILABLE'
+            ? 'pipeline.errorModelUnavailable'
+            : classified.code === 'AI_FILE_TOO_LARGE'
+              ? 'pipeline.errorFileTooLarge'
+              : classified.code === 'QUOTA_EXCEEDED'
+                ? 'pipeline.errorQuotaExceeded'
+                : params.regenerateVisual
+                  ? 'pipeline.errorImageFailed'
+                  : 'pipeline.errorTtsFailed';
     return { ok: false, errorKey };
   }
 }

@@ -678,11 +678,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   const attachmentsBusy = attachments.some(
     (a) => a.status === 'uploading' || a.status === 'analyzing',
   );
+  const hasFailedAttachment = attachments.some((a) => a.status === 'failed');
   const isListeningOrRecording = voiceStatus === 'listening' || voiceStatus === 'recording';
   const canSubmit =
     value.trim().length >= 3 &&
     !submitting &&
     !attachmentsBusy &&
+    !hasFailedAttachment &&
     voiceStatus !== 'transcribing';
 
   // Live split preview at caret while SpeechRecognition interim words are streaming
@@ -901,6 +903,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {hasFailedAttachment && (
+            <div
+              role="alert"
+              className="p-2.5 rounded-xl bg-[#DC2626]/10 dark:bg-[#DC2626]/15 border border-[#DC2626]/20 dark:border-[#DC2626]/30 text-xs font-medium text-[#DC2626] dark:text-[#F87171] flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{t('prompt.failedAttachmentHint')}</span>
             </div>
           )}
 

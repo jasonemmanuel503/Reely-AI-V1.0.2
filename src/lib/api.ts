@@ -11,9 +11,17 @@ export function getAuthToken(): string | null {
 }
 
 const PRESERVED_5XX_ERROR_KEYS = new Set([
+  'admin.loadFailed',
   'errors.supabaseNotConfigured',
   'pipeline.errorAiNotConfigured',
+  'pipeline.errorAiPermissionDenied',
+  'pipeline.errorModelUnavailable',
+  'pipeline.errorFileTooLarge',
   'pipeline.errorQuotaExceeded',
+  'uploads.errorAiNotConfigured',
+  'uploads.errorAiPermissionDenied',
+  'uploads.errorModelUnavailable',
+  'uploads.errorRefAiTooLarge',
   'wizard.previewErrorAiNotConfigured',
   'wizard.previewErrorQuota',
   'wizard.previewErrorNoAudio',
@@ -23,6 +31,12 @@ const PRESERVED_5XX_ERROR_KEYS = new Set([
   'video.enhanceError',
   'video.clipRegenFailed',
 ]);
+
+const DEFAULT_API_TIMEOUT_MS = 20_000;
+
+export type ApiFetchOptions = RequestInit & {
+  timeoutMs?: number;
+};
 
 const isDevEnv = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
 
@@ -120,31 +134,63 @@ function mapHttpError(
 
 export async function apiFetch<T = unknown>(
   url: string,
-  options: RequestInit = {}
+  options: ApiFetchOptions = {}
 ): Promise<T> {
-  const headers = new Headers(options.headers);
+  const { timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: callerSignal, ...restOptions } = options;
+  const headers = new Headers(restOptions.headers);
   headers.set('X-Requested-With', 'ReelyAI');
-  if (options.body && !headers.has('Content-Type')) {
+  if (restOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
 
+  const controller = new AbortController();
+  let timedOut = false;
+  let onCallerAbort: (() => void) | null = null;
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    onCallerAbort = () => controller.abort();
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timeoutHandle =
+    timeoutMs > 0 && Number.isFinite(timeoutMs)
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
   let res: Response;
   try {
     res = await fetch(url, {
-      ...options,
+      ...restOptions,
       headers,
       credentials: 'include',
+      signal: controller.signal,
     });
   } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new ApiError(0, 'errors.requestTimeout', {}, 'REQUEST_TIMEOUT');
+      logDevApiError(url, timeoutErr);
+      throw timeoutErr;
+    }
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
     const netErr = new ApiError(0, 'errors.network', {}, 'NETWORK_ERROR');
     logDevApiError(url, netErr);
     throw netErr;
+  } finally {
+    if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+    if (callerSignal && onCallerAbort) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
   }
 
   const text = await res.text();

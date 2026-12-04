@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { t } from '../lib/i18n.ts';
+import type { AdminTab } from '../lib/router.ts';
 import {
   clampDurationSeconds,
   DEFAULT_ADMIN_UNIT_COSTS,
@@ -65,18 +66,37 @@ import {
 } from './ui/Primitives.tsx';
 import { StyleCoverPreview } from './ui/StyleCoverPreview.tsx';
 
-type AdminTab =
-  | 'overview'
-  | 'users'
-  | 'payments'
-  | 'pricing'
-  | 'recipes'
-  | 'styles'
-  | 'voices'
-  | 'jobs'
-  | 'reports'
-  | 'settings'
-  | 'audit';
+export const ADMIN_TAB_LABEL_KEYS: Record<AdminTab, string> = {
+  overview: 'admin.tabOverview',
+  users: 'admin.tabUsers',
+  payments: 'admin.tabPayments',
+  pricing: 'admin.tabPricing',
+  recipes: 'admin.tabRecipes',
+  styles: 'admin.tabStyles',
+  voices: 'admin.tabVoicesMusic',
+  jobs: 'admin.tabJobs',
+  reports: 'admin.tabReports',
+  settings: 'admin.tabSettings',
+  audit: 'admin.tabAudit',
+};
+
+type AdminViewState = 'loading' | 'locked' | 'error' | 'ready';
+
+function formatAdminLoadReason(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 0) {
+      return t('admin.loadReasonNetwork');
+    }
+    if (err.status === 401 || err.status === 403) {
+      return t('admin.loadReasonForbidden');
+    }
+    if (err.status >= 500) {
+      return t('admin.loadReasonServer', { status: err.status });
+    }
+    return t(err.errorKey);
+  }
+  return t('admin.loadFailed');
+}
 
 interface AdminOverviewData {
   metrics: {
@@ -272,13 +292,35 @@ interface UgcAdminOverviewData {
 export const AdminConsoleView: React.FC<{
   niches: Niche[];
   languages: Language[];
+  activeTab?: AdminTab;
+  onTabChange?: (tab: AdminTab) => void;
+  showInlineTabs?: boolean;
   onAdminClaimed: (u: UserProfile) => void;
   onCatalogMutated: () => void;
-}> = ({ niches, languages, onAdminClaimed, onCatalogMutated }) => {
+}> = ({
+  niches,
+  languages,
+  activeTab,
+  onTabChange,
+  showInlineTabs = true,
+  onAdminClaimed,
+  onCatalogMutated,
+}) => {
   const [status, setStatus] = useState<{ isAdmin: boolean; isClaimed: boolean } | null>(null);
+  const [viewState, setViewState] = useState<AdminViewState>('loading');
+  const [loadErrorMessage, setLoadErrorMessage] = useState<string>('');
+  const loadingRef = useRef(false);
   const [passcode, setPasscode] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [localTab, setLocalTab] = useState<AdminTab>('overview');
+  const tab: AdminTab = activeTab ?? localTab;
+  const setTab = useCallback(
+    (next: AdminTab) => {
+      setLocalTab(next);
+      onTabChange?.(next);
+    },
+    [onTabChange],
+  );
   const [data, setData] = useState<AdminOverviewData | null>(null);
 
   const [adjustUser, setAdjustUser] = useState<{ id: string; email: string } | null>(null);
@@ -297,7 +339,6 @@ export const AdminConsoleView: React.FC<{
   } | null>(null);
   const [testingRecipe, setTestingRecipe] = useState(false);
 
-  const [loadError, setLoadError] = useState(false);
   const [adminNotice, setAdminNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [draftPrices, setDraftPrices] = useState<Record<string, string>>({});
   const [draftPlans, setDraftPlans] = useState<
@@ -377,44 +418,57 @@ export const AdminConsoleView: React.FC<{
   const [ugcOverview, setUgcOverview] = useState<UgcAdminOverviewData | null>(null);
   const [togglingUgcRecipeId, setTogglingUgcRecipeId] = useState<string | null>(null);
 
+  useEffect(() => {
+    setAdminNotice(null);
+  }, [tab]);
+
   const loadStatus = async () => {
-    setLoadError(false);
+    if (loadingRef.current) return;
+    loadingRef.current = true;
+    setLoadErrorMessage('');
+    setViewState((prev) => (prev === 'ready' && data ? 'ready' : 'loading'));
     try {
       const st = await apiFetch<{ isAdmin: boolean; isClaimed: boolean }>('/api/admin/status');
       setStatus(st);
-      if (st.isAdmin) {
-        const [ov, ugcOv] = await Promise.all([
-          apiFetch<AdminOverviewData>('/api/admin/overview'),
-          apiFetch<UgcAdminOverviewData>('/api/admin/ugc/overview').catch(() => null),
-        ]);
-        setData(ov);
-        if (ugcOv) {
-          setUgcOverview(ugcOv);
-        }
-        if (ov.coverJob) {
-          setCoverJob(ov.coverJob);
-        }
-        const nextPrices: Record<string, string> = {};
-        for (const r of ov.priceTable) nextPrices[r.key] = String(r.credits_value);
-        setDraftPrices(nextPrices);
-
-        const nextUnitSettings: Record<string, string> = {};
-        for (const s of ov.settings) nextUnitSettings[s.key] = s.value;
-        setDraftUnitSettings(nextUnitSettings);
-        setPremiumVoicesDraft(parsePremiumVoicesJson(nextUnitSettings.premium_voices));
-
-        const nextPlans: Record<string, { price_xaf: string; credits: string; active: boolean }> = {};
-        for (const p of ov.plans) {
-          nextPlans[p.id] = {
-            price_xaf: String(p.price_xaf),
-            credits: String(p.credits),
-            active: Boolean(p.active),
-          };
-        }
-        setDraftPlans(nextPlans);
+      if (!st.isAdmin) {
+        setViewState('locked');
+        return;
       }
-    } catch {
-      setLoadError(true);
+      const [ov, ugcOv] = await Promise.all([
+        apiFetch<AdminOverviewData>('/api/admin/overview'),
+        apiFetch<UgcAdminOverviewData>('/api/admin/ugc/overview').catch(() => null),
+      ]);
+      setData(ov);
+      if (ugcOv) {
+        setUgcOverview(ugcOv);
+      }
+      if (ov.coverJob) {
+        setCoverJob(ov.coverJob);
+      }
+      const nextPrices: Record<string, string> = {};
+      for (const r of ov.priceTable) nextPrices[r.key] = String(r.credits_value);
+      setDraftPrices(nextPrices);
+
+      const nextUnitSettings: Record<string, string> = {};
+      for (const s of ov.settings) nextUnitSettings[s.key] = s.value;
+      setDraftUnitSettings(nextUnitSettings);
+      setPremiumVoicesDraft(parsePremiumVoicesJson(nextUnitSettings.premium_voices));
+
+      const nextPlans: Record<string, { price_xaf: string; credits: string; active: boolean }> = {};
+      for (const p of ov.plans) {
+        nextPlans[p.id] = {
+          price_xaf: String(p.price_xaf),
+          credits: String(p.credits),
+          active: Boolean(p.active),
+        };
+      }
+      setDraftPlans(nextPlans);
+      setViewState('ready');
+    } catch (err) {
+      setLoadErrorMessage(formatAdminLoadReason(err));
+      setViewState('error');
+    } finally {
+      loadingRef.current = false;
     }
   };
 
@@ -1150,24 +1204,43 @@ export const AdminConsoleView: React.FC<{
     }
   };
 
-  if (loadError && !status) {
+  if (viewState === 'loading') {
     return (
-      <div className="py-12 text-center space-y-4">
-        <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">{t('admin.loadFailed')}</p>
-        <PrimaryButton onClick={() => void loadStatus()}>{t('common.retry')}</PrimaryButton>
+      <div className="py-16 text-center space-y-3">
+        <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#EAE7E3] dark:border-[#2D2724] border-t-[#E5540A] animate-spin" />
+        <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">{t('common.loading')}</p>
       </div>
     );
   }
 
-  if (!status) {
+  if (viewState === 'error') {
     return (
-      <div className="py-12 text-center text-sm text-[#6B6560] dark:text-[#B0A8A2]">
-        {t('common.loading')}
+      <div className="max-w-md mx-auto py-12">
+        <div
+          role="alert"
+          className="p-6 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] text-center space-y-4"
+        >
+          <div className="w-10 h-10 mx-auto rounded-xl bg-[#DC2626]/10 dark:bg-[#DC2626]/20 text-[#DC2626] dark:text-[#F87171] flex items-center justify-center">
+            <AlertCircle className="w-5 h-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="font-display text-lg font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+              {t('admin.loadFailed')}
+            </h1>
+            <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">
+              {loadErrorMessage || t('admin.loadReasonNetwork')}
+            </p>
+          </div>
+          <PrimaryButton onClick={() => void loadStatus()} className="min-h-[44px]">
+            <RotateCcw className="w-4 h-4" />
+            <span>{t('common.retry')}</span>
+          </PrimaryButton>
+        </div>
       </div>
     );
   }
 
-  if (!status.isAdmin) {
+  if (viewState === 'locked' || !status?.isAdmin) {
     return (
       <div className="max-w-md mx-auto py-10">
         <div className="p-6 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-5">
@@ -1195,8 +1268,8 @@ export const AdminConsoleView: React.FC<{
               minLength={4}
               required
             />
-            <PrimaryButton type="submit" className="w-full">
-              {status.isClaimed ? t('admin.unlockButton') : t('admin.claimButton')}
+            <PrimaryButton type="submit" className="w-full min-h-[44px]">
+              {status?.isClaimed ? t('admin.unlockButton') : t('admin.claimButton')}
             </PrimaryButton>
           </form>
         </div>
@@ -1206,51 +1279,58 @@ export const AdminConsoleView: React.FC<{
 
   if (!data) {
     return (
-      <div className="py-12 text-center text-sm text-[#6B6560] dark:text-[#B0A8A2]">
-        {t('common.loading')}
+      <div className="max-w-md mx-auto py-12 text-center space-y-4">
+        <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">{t('admin.loadFailed')}</p>
+        <PrimaryButton onClick={() => void loadStatus()} className="min-h-[44px]">
+          {t('common.retry')}
+        </PrimaryButton>
       </div>
     );
   }
 
   const tabs: Array<{ id: AdminTab; label: string }> = [
-    { id: 'overview', label: t('admin.tabOverview') },
-    { id: 'users', label: t('admin.tabUsers') },
-    { id: 'payments', label: t('admin.tabPayments') },
-    { id: 'pricing', label: t('admin.tabPricing') },
-    { id: 'recipes', label: t('admin.tabRecipes') },
-    { id: 'styles', label: t('admin.tabStyles') },
-    { id: 'voices', label: t('admin.tabVoicesMusic') },
-    { id: 'jobs', label: t('admin.tabJobs') },
-    { id: 'reports', label: t('admin.tabReports') },
-    { id: 'settings', label: t('admin.tabSettings') },
-    { id: 'audit', label: t('admin.tabAudit') },
+    { id: 'overview', label: t(ADMIN_TAB_LABEL_KEYS.overview) },
+    { id: 'users', label: t(ADMIN_TAB_LABEL_KEYS.users) },
+    { id: 'payments', label: t(ADMIN_TAB_LABEL_KEYS.payments) },
+    { id: 'pricing', label: t(ADMIN_TAB_LABEL_KEYS.pricing) },
+    { id: 'recipes', label: t(ADMIN_TAB_LABEL_KEYS.recipes) },
+    { id: 'styles', label: t(ADMIN_TAB_LABEL_KEYS.styles) },
+    { id: 'voices', label: t(ADMIN_TAB_LABEL_KEYS.voices) },
+    { id: 'jobs', label: t(ADMIN_TAB_LABEL_KEYS.jobs) },
+    { id: 'reports', label: t(ADMIN_TAB_LABEL_KEYS.reports) },
+    { id: 'settings', label: t(ADMIN_TAB_LABEL_KEYS.settings) },
+    { id: 'audit', label: t(ADMIN_TAB_LABEL_KEYS.audit) },
   ];
 
   return (
     <div className="space-y-6">
-      <h1 className="font-display text-2xl font-bold text-[#1C1917] dark:text-[#FAF8F6]">
-        {t('admin.title')}
-      </h1>
-
-      <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724]">
-        {tabs.map((tb) => (
-          <button
-            key={tb.id}
-            type="button"
-            onClick={() => {
-              setAdminNotice(null);
-              setTab(tb.id);
-            }}
-            className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              tab === tb.id
-                ? 'bg-[#E5540A] text-white'
-                : 'text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#1C1917] dark:hover:text-[#FAF8F6]'
-            }`}
-          >
-            {tb.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="font-display text-2xl font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+          {showInlineTabs ? t('admin.title') : t(ADMIN_TAB_LABEL_KEYS[tab])}
+        </h1>
       </div>
+
+      {showInlineTabs && (
+        <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724]">
+          {tabs.map((tb) => (
+            <button
+              key={tb.id}
+              type="button"
+              onClick={() => {
+                setAdminNotice(null);
+                setTab(tb.id);
+              }}
+              className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                tab === tb.id
+                  ? 'bg-[#E5540A] text-white'
+                  : 'text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#1C1917] dark:hover:text-[#FAF8F6]'
+              }`}
+            >
+              {tb.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {adminNotice && (
         <div
@@ -2606,6 +2686,53 @@ export const AdminConsoleView: React.FC<{
                           }
                         >
                           {savingPricingKey === 'script_model_pro'
+                            ? t('common.loading')
+                            : t('common.save')}
+                        </SecondaryButton>
+                      </div>
+                    </div>
+
+                    <div className="p-4 flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                          {t('admin.setting_ref_analysis_model')}
+                        </p>
+                        <p className="text-xs font-mono text-[#6B6560] dark:text-[#B0A8A2]">
+                          ref_analysis_model
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="text"
+                          value={
+                            draftUnitSettings.ref_analysis_model ??
+                            videoSettings.ref_analysis_model
+                          }
+                          onChange={(e) => {
+                            setSavedPricingKey(null);
+                            setDraftUnitSettings((prev) => ({
+                              ...prev,
+                              ref_analysis_model: e.target.value,
+                            }));
+                          }}
+                          className="w-44 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] text-[#1C1917] dark:text-[#FAF8F6] font-mono text-xs"
+                        />
+                        {savedPricingKey === 'ref_analysis_model' && (
+                          <span className="text-xs font-semibold text-[#16A34A] dark:text-[#4ADE80]">
+                            {t('admin.savedBadge')}
+                          </span>
+                        )}
+                        <SecondaryButton
+                          disabled={savingPricingKey === 'ref_analysis_model'}
+                          onClick={() =>
+                            void handleStringSettingUpdate(
+                              'ref_analysis_model',
+                              draftUnitSettings.ref_analysis_model ??
+                                videoSettings.ref_analysis_model,
+                            )
+                          }
+                        >
+                          {savingPricingKey === 'ref_analysis_model'
                             ? t('common.loading')
                             : t('common.save')}
                         </SecondaryButton>

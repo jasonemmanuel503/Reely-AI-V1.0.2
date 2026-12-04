@@ -2261,8 +2261,23 @@ app.post('/api/uploads/:id/complete', requireAuth, async (req, res) => {
           });
         }
         await markUploadFailed(row.id, user.id);
-        const classified = classifyGeminiError(ingestErr, 'text');
-        return res.status(classified.httpStatus).json({ errorKey: classified.errorKey });
+        const classified = classifyGeminiError(ingestErr, 'upload');
+        const rawErrMsg = (ingestErr instanceof Error ? ingestErr.message : String(ingestErr))
+          .replace(/AIza[0-9A-Za-z\-_]+/g, '[redacted-key]')
+          .slice(0, 240);
+        console.error('[uploads:complete] reference analysis failed:', {
+          uploadId: row.id,
+          category: detected.category,
+          mime: detected.mime,
+          size: buffer.length,
+          code: classified.code,
+          errorKey: classified.errorKey,
+          raw: rawErrMsg,
+        });
+        return res.status(classified.httpStatus).json({
+          errorKey: classified.errorKey,
+          code: classified.code,
+        });
       }
     }
 
@@ -6569,7 +6584,10 @@ app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
     const rawStyles = db.prepare('SELECT * FROM styles').all();
     const styles = await hydrateStyleRows(rawStyles, { includeAdminPending: true });
     const voices = db.prepare('SELECT * FROM voices').all();
-    const music = await listAllMusicTracksAdmin();
+    const music = await listAllMusicTracksAdmin().catch((musicErr) => {
+      console.warn('[admin:overview] listAllMusicTracksAdmin failed:', musicErr);
+      return [];
+    });
     const clientErrors = await listRecentClientErrors(30);
     const jobs = db
       .prepare(

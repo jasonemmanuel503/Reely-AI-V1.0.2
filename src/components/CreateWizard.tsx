@@ -660,6 +660,7 @@ export const CreateWizard: React.FC<{
   const attachmentsBusy = attachments.some(
     (a) => a.status === 'uploading' || a.status === 'analyzing'
   );
+  const hasFailedAttachments = attachments.some((a) => a.status === 'failed');
 
   const modeVisualQuotes = useMemo(() => {
     const build = (mode: CharacterConsistencyMode) =>
@@ -1192,7 +1193,7 @@ export const CreateWizard: React.FC<{
   };
 
   const handleSubmitPrompt = async () => {
-    if (topic.trim().length < 3 || classifyingNiche || attachmentsBusy) return;
+    if (topic.trim().length < 3 || classifyingNiche || attachmentsBusy || hasFailedAttachments) return;
     setErrorMsgKey(null);
     setClassifyingNiche(true);
 
@@ -1450,6 +1451,10 @@ export const CreateWizard: React.FC<{
 
   const handleGenerate = async () => {
     if (submitting) return;
+    if (hasFailedAttachments || attachmentsBusy) {
+      setStep(1);
+      return;
+    }
     setErrorMsgKey(null);
     if (talkingActive && !lipsyncConsentConfirmed) {
       setErrorMsgKey('wizard.lipsyncConsentRequired');
@@ -3200,7 +3205,7 @@ export const CreateWizard: React.FC<{
 
           {step === 1 ? (
             <PrimaryButton
-              disabled={topic.trim().length < 3 || classifyingNiche || attachmentsBusy}
+              disabled={topic.trim().length < 3 || classifyingNiche || attachmentsBusy || hasFailedAttachments}
               loading={classifyingNiche}
               onClick={() => void handleSubmitPrompt()}
             >
@@ -3220,6 +3225,8 @@ export const CreateWizard: React.FC<{
           ) : (
             <PrimaryButton
               disabled={
+                hasFailedAttachments ||
+                attachmentsBusy ||
                 (!isCustomNarration && topic.trim().length < 3) ||
                 (isCustomNarration &&
                   (narrationIngest?.status !== 'ready' || narrationTranscript.trim().length < 3)) ||

@@ -28,6 +28,9 @@ import { globalAiLimiter, isRateLimitOrQuotaError, type LimiterLane } from './li
 
 export type GeminiErrorCode =
   | 'AI_NOT_CONFIGURED'
+  | 'AI_PERMISSION_DENIED'
+  | 'AI_MODEL_UNAVAILABLE'
+  | 'AI_FILE_TOO_LARGE'
   | 'QUOTA_EXCEEDED'
   | 'MODEL_NOT_FOUND'
   | 'BAD_REQUEST'
@@ -69,7 +72,7 @@ export function getGeminiClient(): GoogleGenAI {
 
 export function classifyGeminiError(
   err: unknown,
-  context: 'tts' | 'image' | 'text' = 'text',
+  context: 'tts' | 'image' | 'text' | 'upload' = 'text',
 ): ClassifiedGeminiError {
   const rawMsg = err instanceof Error ? err.message : String(err);
   const upper = rawMsg.toUpperCase();
@@ -77,15 +80,38 @@ export function classifyGeminiError(
   if (
     rawMsg === 'GEMINI_API_KEY_MISSING' ||
     upper.includes('API_KEY_INVALID') ||
-    upper.includes('API KEY') ||
-    upper.includes('API_KEY_SERVICE_BLOCKED') ||
-    upper.includes('PERMISSION_DENIED')
+    upper.includes('API KEY NOT VALID') ||
+    upper.includes('INVALID API KEY') ||
+    upper.includes('MISSING API KEY') ||
+    upper.includes('GEMINI_API_KEY')
   ) {
     return {
       code: 'AI_NOT_CONFIGURED',
-      errorKey: context === 'tts' ? 'wizard.previewErrorAiNotConfigured' : 'pipeline.errorAiNotConfigured',
+      errorKey:
+        context === 'tts'
+          ? 'wizard.previewErrorAiNotConfigured'
+          : context === 'upload'
+            ? 'uploads.errorAiNotConfigured'
+            : 'pipeline.errorAiNotConfigured',
       httpStatus: 500,
       message: 'GEMINI_API_KEY is missing or invalid.',
+    };
+  }
+
+  if (
+    upper.includes('PERMISSION_DENIED') ||
+    upper.includes('API_KEY_SERVICE_BLOCKED') ||
+    upper.includes('FORBIDDEN') ||
+    /\b403\b/.test(rawMsg)
+  ) {
+    return {
+      code: 'AI_PERMISSION_DENIED',
+      errorKey:
+        context === 'upload'
+          ? 'uploads.errorAiPermissionDenied'
+          : 'pipeline.errorAiPermissionDenied',
+      httpStatus: 500,
+      message: rawMsg.slice(0, 240),
     };
   }
 
@@ -100,6 +126,24 @@ export function classifyGeminiError(
       errorKey: context === 'tts' ? 'wizard.previewErrorQuota' : 'pipeline.errorQuotaExceeded',
       httpStatus: 429,
       message: 'Gemini API quota exceeded.',
+    };
+  }
+
+  if (
+    upper.includes('REQUEST_ENTITY_TOO_LARGE') ||
+    upper.includes('PAYLOAD TOO LARGE') ||
+    upper.includes('FILE TOO LARGE') ||
+    upper.includes('TOO_LARGE') ||
+    /\b413\b/.test(rawMsg)
+  ) {
+    return {
+      code: 'AI_FILE_TOO_LARGE',
+      errorKey:
+        context === 'upload'
+          ? 'uploads.errorRefAiTooLarge'
+          : 'pipeline.errorFileTooLarge',
+      httpStatus: 413,
+      message: rawMsg.slice(0, 240),
     };
   }
 
@@ -160,6 +204,22 @@ export function classifyGeminiError(
       code: 'TTS_FAILED',
       errorKey: 'wizard.previewErrorFailed',
       httpStatus: 500,
+      message: rawMsg.slice(0, 240),
+    };
+  }
+
+  if (
+    upper.includes('MODEL_NOT_FOUND') ||
+    upper.includes('NOT_FOUND') ||
+    /\b404\b/.test(rawMsg)
+  ) {
+    return {
+      code: 'AI_MODEL_UNAVAILABLE',
+      errorKey:
+        context === 'upload'
+          ? 'uploads.errorModelUnavailable'
+          : 'pipeline.errorModelUnavailable',
+      httpStatus: 503,
       message: rawMsg.slice(0, 240),
     };
   }

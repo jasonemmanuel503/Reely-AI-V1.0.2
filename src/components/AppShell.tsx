@@ -1,24 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
   Bell,
+  BookOpen,
   CheckCheck,
   CreditCard,
+  Flag,
   FolderKanban,
   HelpCircle,
+  History,
   Home,
   Megaphone,
   Menu,
   Moon,
+  Palette,
   Plus,
+  Receipt,
+  Settings,
   Shield,
+  Sliders,
   Sun,
   User,
+  Users,
   Video,
+  Volume2,
   X,
 } from 'lucide-react';
 import { t } from '../lib/i18n.ts';
+import { ADMIN_TABS, type AdminTab } from '../lib/router.ts';
 import { useTheme } from '../lib/theme.ts';
 import type { CreditBalance, Language, NotificationItem, UserProfile } from '../shared/types.ts';
+import { ADMIN_TAB_LABEL_KEYS } from './AdminConsoleView.tsx';
 import { AvatarSpeakIcon } from './ui/AvatarSpeakIcon.tsx';
 import { LanguagePicker } from './ui/LanguagePicker.tsx';
 import { BrandMark } from './BrandMark.tsx';
@@ -38,11 +52,28 @@ export type AppRoute =
   | 'reel'
   | 'progress';
 
+const ADMIN_TAB_ICONS: Record<AdminTab, React.ReactNode> = {
+  overview: <BarChart3 className="w-4 h-4 shrink-0" />,
+  users: <Users className="w-4 h-4 shrink-0" />,
+  payments: <Receipt className="w-4 h-4 shrink-0" />,
+  pricing: <Sliders className="w-4 h-4 shrink-0" />,
+  recipes: <BookOpen className="w-4 h-4 shrink-0" />,
+  styles: <Palette className="w-4 h-4 shrink-0" />,
+  voices: <Volume2 className="w-4 h-4 shrink-0" />,
+  jobs: <Activity className="w-4 h-4 shrink-0" />,
+  reports: <Flag className="w-4 h-4 shrink-0" />,
+  settings: <Settings className="w-4 h-4 shrink-0" />,
+  audit: <History className="w-4 h-4 shrink-0" />,
+};
+
 export const AppShell: React.FC<{
   route: AppRoute;
   onNavigate: (route: AppRoute) => void;
   user: UserProfile;
   balance: CreditBalance;
+  isAdmin?: boolean;
+  adminTab?: AdminTab;
+  onSelectAdminTab?: (tab: AdminTab) => void;
   languages?: Language[];
   activeLanguage?: string;
   onChangeLanguage?: (code: string) => void;
@@ -59,6 +90,9 @@ export const AppShell: React.FC<{
   onNavigate,
   user,
   balance,
+  isAdmin,
+  adminTab = 'overview',
+  onSelectAdminTab,
   languages = [],
   activeLanguage = 'en',
   onChangeLanguage,
@@ -112,6 +146,8 @@ export const AppShell: React.FC<{
     };
   }, [mobileMenuOpen]);
 
+  const showAdminNav = isAdmin ?? user.role === 'admin';
+
   const navItems: Array<{ id: AppRoute; label: string; icon: React.ReactNode; isNew?: boolean }> = [
     { id: 'home', label: t('nav.home'), icon: <Home className="w-4 h-4" /> },
     { id: 'library', label: t('nav.library'), icon: <FolderKanban className="w-4 h-4" /> },
@@ -126,7 +162,9 @@ export const AppShell: React.FC<{
     { id: 'credits', label: t('nav.credits'), icon: <CreditCard className="w-4 h-4" /> },
     { id: 'profile', label: t('nav.profile'), icon: <User className="w-4 h-4" /> },
     { id: 'help', label: t('nav.help'), icon: <HelpCircle className="w-4 h-4" /> },
-    { id: 'admin', label: t('nav.admin'), icon: <Shield className="w-4 h-4" /> },
+    ...(showAdminNav
+      ? [{ id: 'admin' as AppRoute, label: t('nav.admin'), icon: <Shield className="w-4 h-4" /> }]
+      : []),
   ];
 
   const availableLanguages = languages.filter((l) => l.active);
@@ -216,6 +254,142 @@ export const AppShell: React.FC<{
       </div>
     </div>
   );
+
+  if (route === 'admin') {
+    return (
+      <div className="min-h-screen bg-[#FAFAF9] dark:bg-transparent text-[#1C1917] dark:text-[#FAF8F6] flex">
+        {/* Distinct Admin Left Rail (Desktop) */}
+        <aside className="hidden lg:flex lg:w-[240px] lg:flex-col lg:fixed lg:inset-y-0 bg-white dark:bg-[#171412] border-r border-[#EAE7E3] dark:border-[#2D2724] z-30">
+          <div className="px-4 py-3.5 border-b border-[#EAE7E3] dark:border-[#2D2724] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <BrandMark />
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFF4EC] dark:bg-[#2A1810] border border-[#FFE4D1] dark:border-[#5C2B14] text-[10px] font-bold uppercase tracking-wider text-[#B8420A] dark:text-[#FF8C4C] shrink-0">
+                <Shield className="w-3 h-3" />
+                <span>{t('admin.shellBadge')}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="w-full min-h-[44px] px-3 rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19] hover:bg-[#FFF4EC] dark:hover:bg-[#2A1810] flex items-center gap-2 text-xs font-semibold text-[#1C1917] dark:text-[#FAF8F6] transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4 text-[#E5540A] shrink-0" />
+              <span>{t('admin.backToApp')}</span>
+            </button>
+          </div>
+
+          <nav aria-label={t('admin.navAriaLabel')} className="flex-1 p-3 space-y-1 overflow-y-auto">
+            {ADMIN_TABS.map((tb) => {
+              const active = adminTab === tb;
+              return (
+                <button
+                  key={tb}
+                  type="button"
+                  onClick={() => onSelectAdminTab?.(tb)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#FFF4EC] dark:bg-[#2A1810] text-[#B8420A] dark:text-[#FF8C4C] font-semibold'
+                      : 'text-[#6B6560] dark:text-[#B0A8A2] hover:text-[#1C1917] dark:hover:text-[#FAF8F6] hover:bg-[#FAFAF9] dark:hover:bg-[#1F1B18]'
+                  }`}
+                >
+                  {ADMIN_TAB_ICONS[tb]}
+                  <span className="truncate">{t(ADMIN_TAB_LABEL_KEYS[tb])}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="p-3.5 border-t border-[#EAE7E3] dark:border-[#2D2724] space-y-3">
+            {renderThemeSwitcher()}
+            <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] truncate">{user.email}</p>
+          </div>
+        </aside>
+
+        {/* Admin Main Column */}
+        <div className="flex-1 lg:pl-[240px] flex flex-col min-w-0">
+          <header className="sticky top-0 z-20 h-14 lg:h-16 bg-white/95 dark:bg-[#141110]/90 backdrop-blur-md border-b border-[#EAE7E3] dark:border-[#2D2724] px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0 lg:hidden">
+              <button
+                type="button"
+                onClick={() => onNavigate('home')}
+                className="min-h-[44px] px-2.5 rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] bg-white dark:bg-[#171412] hover:bg-[#FAFAF9] dark:hover:bg-[#1F1B18] inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C1917] dark:text-[#FAF8F6] shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4 text-[#E5540A]" />
+                <span>{t('admin.backToApp')}</span>
+              </button>
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FFF4EC] dark:bg-[#2A1810] border border-[#FFE4D1] dark:border-[#5C2B14] text-[11px] font-bold text-[#B8420A] dark:text-[#FF8C4C] truncate">
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('admin.shellBadge')}</span>
+              </span>
+            </div>
+
+            <div className="hidden lg:flex items-center gap-2.5 min-w-0">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FFF4EC] dark:bg-[#2A1810] border border-[#FFE4D1] dark:border-[#5C2B14] text-xs font-bold text-[#B8420A] dark:text-[#FF8C4C] shrink-0">
+                <Shield className="w-3.5 h-3.5" />
+                <span>{t('admin.shellBadge')}</span>
+              </span>
+              <span className="text-sm font-medium text-[#6B6560] dark:text-[#B0A8A2] truncate">
+                {t(ADMIN_TAB_LABEL_KEYS[adminTab])}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                aria-label={t('nav.themeToggle')}
+                title={t('nav.themeToggle')}
+                className="lg:hidden min-h-[44px] min-w-[44px] rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] bg-white dark:bg-[#171412] flex items-center justify-center text-[#1C1917] dark:text-[#FAF8F6]"
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('home')}
+                className="hidden lg:inline-flex min-h-[44px] px-3.5 rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] bg-white dark:bg-[#171412] hover:bg-[#FAFAF9] dark:hover:bg-[#1F1B18] items-center gap-1.5 text-xs font-semibold text-[#1C1917] dark:text-[#FAF8F6] transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-[#E5540A]" />
+                <span>{t('admin.backToApp')}</span>
+              </button>
+            </div>
+          </header>
+
+          {/* Mobile horizontal scrollable Admin tab bar */}
+          <nav
+            aria-label={t('admin.navAriaLabel')}
+            className="lg:hidden sticky top-14 z-10 bg-white/95 dark:bg-[#141110]/95 backdrop-blur-md border-b border-[#EAE7E3] dark:border-[#2D2724] px-3 py-1.5 overflow-x-auto"
+          >
+            <div className="flex items-center gap-1.5 min-w-max">
+              {ADMIN_TABS.map((tb) => {
+                const active = adminTab === tb;
+                return (
+                  <button
+                    key={tb}
+                    type="button"
+                    onClick={() => onSelectAdminTab?.(tb)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`min-h-[44px] px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-[#E5540A] text-white'
+                        : 'bg-[#FAFAF9] dark:bg-[#1F1B18] text-[#6B6560] dark:text-[#B0A8A2] border border-[#EAE7E3] dark:border-[#2D2724] hover:text-[#1C1917] dark:hover:text-[#FAF8F6]'
+                    }`}
+                  >
+                    {ADMIN_TAB_ICONS[tb]}
+                    <span>{t(ADMIN_TAB_LABEL_KEYS[tb])}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          <main className="flex-1 max-w-[1200px] w-full mx-auto px-4 lg:px-8 py-6 pb-10">
+            {children}
+          </main>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAFAF9] dark:bg-transparent text-[#1C1917] dark:text-[#FAF8F6] flex">

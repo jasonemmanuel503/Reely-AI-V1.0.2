@@ -133,7 +133,7 @@ test('buildPublicUgcCatalog exposes launch tiers with silent motion flag and zer
     ],
   });
 
-  assert.equal(cat.enabled, false);
+  assert.equal(cat.enabled, true);
   assert.equal(cat.plan_credits, 30);
   assert.equal(cat.free_concept_regens, 2);
   assert.deepEqual(

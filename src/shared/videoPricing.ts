@@ -296,6 +296,7 @@ export interface VideoPricingSettings {
   thinking_level_paid: ThinkingLevel;
   thinking_level_pro: ThinkingLevel;
   script_model_pro: string;
+  ref_analysis_model: string;
   pro_plan_codes: string[];
   ugc_enabled: boolean;
   ugc_max_photos: number;
@@ -352,8 +353,9 @@ export const DEFAULT_VIDEO_PRICING_SETTINGS: VideoPricingSettings = {
   thinking_level_paid: 'low',
   thinking_level_pro: 'high',
   script_model_pro: 'gemini-4-carbon',
+  ref_analysis_model: 'gemini-4-hydrogen',
   pro_plan_codes: [],
-  ugc_enabled: false,
+  ugc_enabled: true,
   ugc_max_photos: 4,
   ugc_max_duration_seconds: 45,
   ugc_variants_max: 3,
@@ -411,8 +413,9 @@ export const VIDEO_APP_SETTING_DEFAULTS: Array<[string, string]> = [
   ['thinking_level_paid', DEFAULT_VIDEO_PRICING_SETTINGS.thinking_level_paid],
   ['thinking_level_pro', DEFAULT_VIDEO_PRICING_SETTINGS.thinking_level_pro],
   ['script_model_pro', DEFAULT_VIDEO_PRICING_SETTINGS.script_model_pro],
+  ['ref_analysis_model', DEFAULT_VIDEO_PRICING_SETTINGS.ref_analysis_model],
   ['pro_plan_codes', JSON.stringify(DEFAULT_VIDEO_PRICING_SETTINGS.pro_plan_codes)],
-  ['ugc_enabled', 'false'],
+  ['ugc_enabled', 'true'],
   ['ugc_max_photos', String(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_max_photos)],
   ['ugc_max_duration_seconds', String(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_max_duration_seconds)],
   ['ugc_variants_max', String(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_variants_max)],
@@ -579,12 +582,17 @@ export function parseVideoPricingSettingsFromMap(
     thinking_level_pro: thinking('thinking_level_pro', DEFAULT_VIDEO_PRICING_SETTINGS.thinking_level_pro),
     script_model_pro:
       rawMap.script_model_pro?.trim() || DEFAULT_VIDEO_PRICING_SETTINGS.script_model_pro,
+    ref_analysis_model:
+      rawMap.ref_analysis_model?.trim() || DEFAULT_VIDEO_PRICING_SETTINGS.ref_analysis_model,
     pro_plan_codes: parseStringArrayJson(
       rawMap.pro_plan_codes,
       DEFAULT_VIDEO_PRICING_SETTINGS.pro_plan_codes,
       { lowercase: true },
     ),
-    ugc_enabled: rawMap.ugc_enabled === 'true',
+    ugc_enabled:
+      rawMap.ugc_enabled === undefined
+        ? DEFAULT_VIDEO_PRICING_SETTINGS.ugc_enabled
+        : rawMap.ugc_enabled.trim().toLowerCase() === 'true',
     ugc_max_photos: Math.min(
       8,
       Math.max(1, Math.round(num('ugc_max_photos', DEFAULT_VIDEO_PRICING_SETTINGS.ugc_max_photos))),
@@ -2086,7 +2094,7 @@ export function validateAdminSettingUpdate(
   if (typeof key !== 'string' || !key.trim() || key.length > 100) {
     return { ok: false, error: 'Setting key must be a non-empty string up to 100 characters.' };
   }
-  if (key === 'admin_passcode_hash') {
+  if (key === 'admin_passcode_hash' || key === 'ugc_default_on_migrated') {
     return { ok: false, error: 'This setting cannot be modified via settings update.' };
   }
   if (typeof value !== 'string') {
@@ -2206,11 +2214,11 @@ export function validateAdminSettingUpdate(
     return { ok: true, normalizedValue: lower };
   }
 
-  if (key === 'script_model_pro') {
+  if (key === 'script_model_pro' || key === 'ref_analysis_model') {
     if (!trimmed || trimmed.length > 120 || /\s/.test(trimmed)) {
       return {
         ok: false,
-        error: 'script_model_pro must be a valid model identifier (1-120 chars, no spaces).',
+        error: `${key} must be a valid model identifier (1-120 chars, no spaces).`,
       };
     }
     return { ok: true, normalizedValue: trimmed };

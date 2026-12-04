@@ -997,8 +997,9 @@ test('Phase UGC-0 Gemini tier resolution, expanded tasks, and UGC admin settings
     thinkingLevel: 'low',
   });
 
-  // Defaults & validation for UGC + pro_plan_codes settings
-  assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_enabled, false);
+  // Defaults & validation for UGC + pro_plan_codes + ref_analysis_model settings
+  assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_enabled, true);
+  assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.ref_analysis_model, 'gemini-4-hydrogen');
   assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_max_photos, 4);
   assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_max_duration_seconds, 45);
   assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_variants_max, 3);
@@ -1007,6 +1008,14 @@ test('Phase UGC-0 Gemini tier resolution, expanded tasks, and UGC admin settings
   assert.equal(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_min_photo_px, 600);
   assert.deepEqual(DEFAULT_VIDEO_PRICING_SETTINGS.pro_plan_codes, []);
   assert.deepEqual(DEFAULT_VIDEO_PRICING_SETTINGS.ugc_blocked_categories, DEFAULT_UGC_BLOCKED_CATEGORIES);
+
+  assert.equal(validateAdminSettingUpdate('ugc_default_on_migrated', 'false').ok, false);
+  assert.equal(validateAdminSettingUpdate('ref_analysis_model', '   ').ok, false);
+  assert.equal(validateAdminSettingUpdate('ref_analysis_model', 'has spaces').ok, false);
+  assert.deepEqual(validateAdminSettingUpdate('ref_analysis_model', ' gemini-3.1-flash-lite '), {
+    ok: true,
+    normalizedValue: 'gemini-3.1-flash-lite',
+  });
 
   assert.equal(validateAdminSettingUpdate('ugc_enabled', 'maybe').ok, false);
   assert.deepEqual(validateAdminSettingUpdate('ugc_enabled', 'TRUE'), {

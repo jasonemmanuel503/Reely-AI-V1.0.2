@@ -119,6 +119,7 @@ export async function uploadSignedFile(params: SignedUploadParams): Promise<Sign
     {
       method: 'POST',
       body: completeBody ? JSON.stringify(completeBody) : undefined,
+      timeoutMs: 90_000,
     },
   );
 

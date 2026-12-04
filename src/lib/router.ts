@@ -12,8 +12,31 @@ export type AppRoute =
   | 'help'
   | 'admin';
 
+export const ADMIN_TABS = [
+  'overview',
+  'users',
+  'payments',
+  'pricing',
+  'recipes',
+  'styles',
+  'voices',
+  'jobs',
+  'reports',
+  'settings',
+  'audit',
+] as const;
+
+export type AdminTab = (typeof ADMIN_TABS)[number];
+
+const ADMIN_TAB_SET = new Set<string>(ADMIN_TABS);
+
+export function isAdminTab(val: string | null | undefined): val is AdminTab {
+  return typeof val === 'string' && ADMIN_TAB_SET.has(val);
+}
+
 export interface ParsedRoute {
   route: AppRoute;
+  adminTab: AdminTab | null;
   projectId: string | null;
   step: number | null;
   returnTo: string | null;
@@ -32,56 +55,73 @@ export function parseLocationToRoute(
   const clean = pathname.replace(/\/+$/, '') || '/';
 
   if (clean === '/' || clean === '/home') {
-    return { route: 'home', projectId: null, step: null, returnTo };
+    return { route: 'home', adminTab: null, projectId: null, step: null, returnTo };
   }
   if (clean === '/library') {
-    return { route: 'library', projectId: null, step: null, returnTo };
+    return { route: 'library', adminTab: null, projectId: null, step: null, returnTo };
   }
   if (clean === '/create') {
-    return { route: 'create', projectId: null, step, returnTo };
+    return { route: 'create', adminTab: null, projectId: null, step, returnTo };
   }
   if (clean === '/video' || clean === '/videos') {
-    return { route: 'video', projectId: null, step: null, returnTo };
+    return { route: 'video', adminTab: null, projectId: null, step: null, returnTo };
   }
   if (clean === '/avatar' || clean === '/talking-avatar') {
-    return { route: 'avatar', projectId: null, step: null, returnTo };
+    return { route: 'avatar', adminTab: null, projectId: null, step: null, returnTo };
   }
   if (clean === '/ugc' || clean === '/ugc-ads') {
-    return { route: 'ugc', projectId: queryId || null, step: null, returnTo };
+    return { route: 'ugc', adminTab: null, projectId: queryId || null, step: null, returnTo };
   }
   if (clean === '/credits' || clean === '/billing') {
-    return { route: 'credits', projectId: null, step: null, returnTo };
+    return { route: 'credits', adminTab: null, projectId: null, step: null, returnTo };
   }
   if (clean === '/settings') {
-    return { route: 'settings', projectId: null, step: null, returnTo };
+    return { route: 'settings', adminTab: null, projectId: null, step: null, returnTo };
   }
   if (clean === '/help') {
-    return { route: 'help', projectId: null, step: null, returnTo };
+    return { route: 'help', adminTab: null, projectId: null, step: null, returnTo };
   }
   if (clean === '/admin') {
-    return { route: 'admin', projectId: null, step: null, returnTo };
+    return { route: 'admin', adminTab: 'overview', projectId: null, step: null, returnTo };
+  }
+  if (clean.startsWith('/admin/')) {
+    const rawSegment = clean.slice('/admin/'.length).split('/')[0] ?? '';
+    let decoded = rawSegment;
+    try {
+      decoded = decodeURIComponent(rawSegment);
+    } catch {
+      decoded = rawSegment;
+    }
+    return {
+      route: 'admin',
+      adminTab: isAdminTab(decoded) ? decoded : 'overview',
+      projectId: null,
+      step: null,
+      returnTo,
+    };
   }
 
   const ugcMatch = clean.match(/^\/ugc\/([^/]+)$/);
   if (ugcMatch) {
-    return { route: 'ugc', projectId: decodeURIComponent(ugcMatch[1]), step: null, returnTo };
+    return { route: 'ugc', adminTab: null, projectId: decodeURIComponent(ugcMatch[1]), step: null, returnTo };
   }
 
   const progressMatch = clean.match(/^\/projects\/([^/]+)\/progress$/);
   if (progressMatch) {
-    return { route: 'progress', projectId: decodeURIComponent(progressMatch[1]), step: null, returnTo };
+    return { route: 'progress', adminTab: null, projectId: decodeURIComponent(progressMatch[1]), step: null, returnTo };
   }
 
   const studioMatch = clean.match(/^\/projects\/([^/]+)$/);
   if (studioMatch) {
-    return { route: 'studio', projectId: decodeURIComponent(studioMatch[1]), step: null, returnTo };
+    return { route: 'studio', adminTab: null, projectId: decodeURIComponent(studioMatch[1]), step: null, returnTo };
   }
 
-  return { route: 'home', projectId: null, step: null, returnTo };
+  return { route: 'home', adminTab: null, projectId: null, step: null, returnTo };
 }
 
 export function buildUrlForRoute(input: {
   route: AppRoute;
+  adminTab?: AdminTab | null;
   projectId?: string | null;
   step?: number | null;
   returnTo?: string | null;
@@ -115,9 +155,11 @@ export function buildUrlForRoute(input: {
     case 'help':
       pathname = '/help';
       break;
-    case 'admin':
-      pathname = '/admin';
+    case 'admin': {
+      const tab = input.adminTab && isAdminTab(input.adminTab) ? input.adminTab : 'overview';
+      pathname = `/admin/${tab}`;
       break;
+    }
     case 'progress':
       pathname = input.projectId ? `/projects/${encodeURIComponent(input.projectId)}/progress` : '/library';
       break;
@@ -143,6 +185,7 @@ export function buildUrlForRoute(input: {
 export function syncBrowserUrl(
   input: {
     route: AppRoute;
+    adminTab?: AdminTab | null;
     projectId?: string | null;
     step?: number | null;
     returnTo?: string | null;

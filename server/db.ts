@@ -1408,6 +1408,24 @@ export function initDatabase() {
   for (const [key, defaultVal] of VIDEO_APP_SETTING_DEFAULTS) {
     insertSettingIgnore.run(key, defaultVal);
   }
+  migrateUgcDefaultOn(db);
+}
+
+export function migrateUgcDefaultOn(database: Database.Database = db): void {
+  const alreadyMigrated = database
+    .prepare("SELECT value FROM app_settings WHERE key = 'ugc_default_on_migrated'")
+    .get() as { value: string } | undefined;
+  if (!alreadyMigrated) {
+    database
+      .prepare("UPDATE app_settings SET value = 'true' WHERE key = 'ugc_enabled' AND value = 'false'")
+      .run();
+    database
+      .prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ugc_enabled', 'true')")
+      .run();
+    database
+      .prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('ugc_default_on_migrated', 'true')")
+      .run();
+  }
 }
 
 function seedInitialData() {

@@ -254,7 +254,9 @@ export const SettingsView: React.FC<{
       {/* Mobile links to Help & Admin */}
       <div className="p-4 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] flex flex-wrap gap-3">
         <SecondaryButton onClick={onOpenHelp}>{t('nav.help')}</SecondaryButton>
-        <SecondaryButton onClick={onOpenAdmin}>{t('nav.admin')}</SecondaryButton>
+        {user.role === 'admin' && (
+          <SecondaryButton onClick={onOpenAdmin}>{t('nav.admin')}</SecondaryButton>
+        )}
         <SecondaryButton onClick={() => void handleSignOut()}>
           <LogOut className="w-4 h-4" />
           <span>{t('nav.signOut')}</span>

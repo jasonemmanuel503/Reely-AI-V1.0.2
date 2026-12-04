@@ -386,7 +386,7 @@ export const HomeView: React.FC<{
         </div>
       </div>
 
-      {/* UGC Product Ads Spotlight (admins only while ugc_enabled is false) */}
+      {/* UGC Product Ads Spotlight (enabled by default; admins keep preview access if toggled off) */}
       {ugcAccessible && onOpenUgcStudio && (
         <section className="p-5 sm:p-6 rounded-2xl border border-[#FFB27A] dark:border-[#8A3D19] bg-gradient-to-r from-[#FFF4EC] via-white to-white dark:from-[#2A1810] dark:via-[#171412] dark:to-[#171412] flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-2 min-w-0 flex-1">

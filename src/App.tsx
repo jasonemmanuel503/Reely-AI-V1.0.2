@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AdminConsoleView } from './components/AdminConsoleView.tsx';
+import { ADMIN_TAB_LABEL_KEYS, AdminConsoleView } from './components/AdminConsoleView.tsx';
 import { AppShell, type AppRoute as ShellRoute } from './components/AppShell.tsx';
 import { AuthView } from './components/AuthView.tsx';
 import { BillingView } from './components/BillingView.tsx';
@@ -28,6 +28,7 @@ import { showForegroundJobNotification } from './lib/notifications.ts';
 import {
   parseLocationToRoute,
   syncBrowserUrl,
+  type AdminTab,
   type AppRoute as RouterRoute,
 } from './lib/router.ts';
 import type {
@@ -87,8 +88,12 @@ export default function App() {
   const [notificationsBundle, setNotificationsBundle] = useState<NotificationsBundle | null>(null);
 
   const [route, setRoute] = useState<ShellRoute>(() => toShellRoute(initialParsed.route));
+  const [adminTab, setAdminTab] = useState<AdminTab>(() => initialParsed.adminTab ?? 'overview');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(initialParsed.projectId);
   const [returnToFlowId, setReturnToFlowId] = useState<string | null>(initialParsed.returnTo);
+  const defaultTitleRef = useRef<string>(
+    typeof document !== 'undefined' ? document.title : 'Reely AI',
+  );
 
   // Wizard restoration state (for drafts & upgrade-return flow)
   const [wizardKey, setWizardKey] = useState(1);
@@ -112,6 +117,7 @@ export default function App() {
     (
       nextRoute: ShellRoute,
       opts?: {
+        adminTab?: AdminTab | null;
         projectId?: string | null;
         step?: number | null;
         returnTo?: string | null;
@@ -120,13 +126,21 @@ export default function App() {
     ) => {
       const nextProj = opts && 'projectId' in opts ? opts.projectId ?? null : activeProjectId;
       const nextReturn = opts && 'returnTo' in opts ? opts.returnTo ?? null : null;
+      const nextAdminTab: AdminTab =
+        nextRoute === 'admin'
+          ? opts?.adminTab ?? (route === 'admin' ? adminTab : 'overview')
+          : adminTab;
       setRoute(nextRoute);
+      if (nextRoute === 'admin') {
+        setAdminTab(nextAdminTab);
+      }
       if (opts && 'projectId' in opts) setActiveProjectId(nextProj);
       setReturnToFlowId(nextReturn);
 
       syncBrowserUrl(
         {
           route: toRouterRoute(nextRoute),
+          adminTab: nextRoute === 'admin' ? nextAdminTab : null,
           projectId:
             nextRoute === 'reel' || nextRoute === 'progress' || nextRoute === 'ugc'
               ? nextProj
@@ -137,14 +151,60 @@ export default function App() {
         opts?.replace ? 'replace' : 'push'
       );
     },
-    [activeProjectId, wizardInitialStep]
+    [activeProjectId, adminTab, route, wizardInitialStep]
   );
+
+  // Redirect bare /admin (or invalid /admin/* subpaths) cleanly to /admin/overview on initial mount
+  useEffect(() => {
+    if (initialParsed.route === 'admin') {
+      const targetTab = initialParsed.adminTab ?? 'overview';
+      syncBrowserUrl({ route: 'admin', adminTab: targetTab }, 'replace');
+    }
+  }, []);
+
+  // Keep document.title and <meta name="robots" content="noindex"> synced on admin routes
+  useEffect(() => {
+    const isOnAdminRoute = screen === 'studio' && route === 'admin';
+    if (isOnAdminRoute) {
+      document.title = t('admin.tabTitlePattern', {
+        tab: t(ADMIN_TAB_LABEL_KEYS[adminTab]),
+      });
+      let robotsMeta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+      let createdMeta = false;
+      const prevContent = robotsMeta?.getAttribute('content') ?? null;
+      if (!robotsMeta) {
+        robotsMeta = document.createElement('meta');
+        robotsMeta.setAttribute('name', 'robots');
+        document.head.appendChild(robotsMeta);
+        createdMeta = true;
+      }
+      robotsMeta.setAttribute('content', 'noindex, nofollow');
+      return () => {
+        document.title = defaultTitleRef.current;
+        if (createdMeta) {
+          robotsMeta?.remove();
+        } else if (prevContent !== null) {
+          robotsMeta?.setAttribute('content', prevContent);
+        }
+      };
+    }
+    document.title = defaultTitleRef.current;
+    return undefined;
+  }, [screen, route, adminTab]);
 
   // Handle browser Back / Forward buttons cleanly
   useEffect(() => {
     const onPopState = () => {
       const parsed = parseLocationToRoute();
       setRoute(toShellRoute(parsed.route));
+      if (parsed.route === 'admin') {
+        const resolvedTab = parsed.adminTab ?? 'overview';
+        setAdminTab(resolvedTab);
+        const clean = window.location.pathname.replace(/\/+$/, '') || '/';
+        if (clean === '/admin' || clean !== `/admin/${resolvedTab}`) {
+          syncBrowserUrl({ route: 'admin', adminTab: resolvedTab }, 'replace');
+        }
+      }
       setActiveProjectId(parsed.projectId);
       setReturnToFlowId(parsed.returnTo);
       if (parsed.route === 'create' && parsed.step) {
@@ -909,6 +969,9 @@ export default function App() {
           }}
           user={user}
           balance={balance}
+          isAdmin={user.role === 'admin'}
+          adminTab={adminTab}
+          onSelectAdminTab={(nextTab) => navigate('admin', { adminTab: nextTab })}
           languages={catalog.languages}
           activeLanguage={user.default_reel_language}
           onChangeLanguage={(code) => void handleChangeDefaultLanguage(code)}
@@ -1279,6 +1342,9 @@ export default function App() {
             <AdminConsoleView
               niches={catalog.niches}
               languages={catalog.languages}
+              activeTab={adminTab}
+              onTabChange={(nextTab) => navigate('admin', { adminTab: nextTab })}
+              showInlineTabs={false}
               onAdminClaimed={setUser}
               onCatalogMutated={() => void loadStudioData()}
             />
