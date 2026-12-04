@@ -15,6 +15,7 @@ import {
   Upload,
   UserPlus,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { t } from '../lib/i18n.ts';
@@ -75,6 +76,7 @@ import type {
   LipSyncModelId,
   MusicTrack,
   NarrationIngestItem,
+  NarrationSource,
   Niche,
   PromptAttachment,
   ReferenceImageMode,
@@ -385,9 +387,13 @@ export const CreateWizard: React.FC<{
     return Math.max(0.85, Math.min(1.15, raw));
   });
 
-  // Custom narration upload + transcript ingest state (Fix D)
-  const [narrationSource, setNarrationSource] = useState<'ai' | 'custom'>(
-    initialState?.narrationSource === 'custom' ? 'custom' : 'ai'
+  // Narration source: AI voice, custom recording, or no voice
+  const [narrationSource, setNarrationSource] = useState<NarrationSource>(() =>
+    initialState?.narrationSource === 'custom'
+      ? 'custom'
+      : initialState?.narrationSource === 'none'
+        ? 'none'
+        : 'ai'
   );
   const [customVoiceUploadId, setCustomVoiceUploadId] = useState<string | null>(
     initialState?.customVoiceUploadId ?? null
@@ -421,6 +427,15 @@ export const CreateWizard: React.FC<{
   );
   const [captionTouched, setCaptionTouched] = useState<boolean>(() =>
     Boolean(initialState?.captionTouched)
+  );
+  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() => {
+    if (initialState?.captionsEnabled !== undefined) {
+      return Boolean(initialState.captionsEnabled);
+    }
+    return initialState?.narrationSource !== 'none';
+  });
+  const [captionsTouched, setCaptionsTouched] = useState<boolean>(() =>
+    Boolean(initialState?.captionsTouched)
   );
   const [visualDensity, setVisualDensity] = useState<VisualDensity>(() =>
     normalizeVisualDensity(initialState?.visual_density)
@@ -636,6 +651,7 @@ export const CreateWizard: React.FC<{
   const selectedMusic = catalog.musicTracks.find((m) => m.id === musicId) ?? null;
 
   const isCustomNarration = narrationSource === 'custom';
+  const isNoVoice = narrationSource === 'none';
   const effectiveSfxEnabled = !onlyFreeCredits && sfxAvailable && sfxEnabled && !isCustomNarration;
   const customDurationSeconds =
     isCustomNarration && narrationIngest?.duration_ms
@@ -701,6 +717,8 @@ export const CreateWizard: React.FC<{
         voiceTier: effectiveVoiceTier,
         userSuppliedMusic: selectedMusic?.source === 'user',
         userSuppliedVoice: isCustomNarration,
+        noVoice: isNoVoice,
+        narrationSource,
         referenceCount,
         prices: catalog.prices,
       });
@@ -718,12 +736,14 @@ export const CreateWizard: React.FC<{
     effectiveVoiceTier,
     selectedMusic,
     isCustomNarration,
+    isNoVoice,
+    narrationSource,
     referenceCount,
     catalog.prices,
   ]);
 
   const talkingActive =
-    talkingCharacterEnabled && activeCharacterIds.length > 0 && characterMode !== 'off';
+    !isNoVoice && talkingCharacterEnabled && activeCharacterIds.length > 0 && characterMode !== 'off';
 
   const localFallbackQuote = useMemo(
     () =>
@@ -736,10 +756,12 @@ export const CreateWizard: React.FC<{
         keyScenesShare,
         styleMultiplier: selectedStyle?.image_cost_multiplier ?? 1,
         voiceTier: effectiveVoiceTier,
-        voiceProvider: effectiveVoiceProvider,
+        voiceProvider: isNoVoice ? 'gemini' : effectiveVoiceProvider,
         sfxEnabled: effectiveSfxEnabled,
         userSuppliedMusic: selectedMusic?.source === 'user',
         userSuppliedVoice: isCustomNarration,
+        noVoice: isNoVoice,
+        narrationSource,
         referenceCount,
         talkingCharacterEnabled: talkingActive,
         lipsyncModel,
@@ -766,6 +788,8 @@ export const CreateWizard: React.FC<{
       effectiveSfxEnabled,
       selectedMusic,
       isCustomNarration,
+      isNoVoice,
+      narrationSource,
       referenceCount,
       talkingActive,
       lipsyncModel,
@@ -779,8 +803,8 @@ export const CreateWizard: React.FC<{
 
   // Fetch authoritative quote from POST /api/quote (debounced, never sending prices)
   const fetchAuthoritativeQuote = useCallback(async () => {
-    const resolvedVoiceId = selectedVoice?.id ?? catalog.voices[0]?.id;
-    if (!selectedStyle?.id || !resolvedVoiceId) return;
+    const resolvedVoiceId = selectedVoice?.id ?? catalog.voices[0]?.id ?? '';
+    if (!selectedStyle?.id || (!isNoVoice && !resolvedVoiceId)) return;
     const seq = ++quoteSeqRef.current;
     setQuoteLoading(true);
     setQuoteError(false);
@@ -789,9 +813,12 @@ export const CreateWizard: React.FC<{
         method: 'POST',
         body: JSON.stringify({
           style_id: selectedStyle.id,
-          voice_id: resolvedVoiceId,
-          voice_provider: effectiveVoiceProvider,
-          premium_voice_id: effectiveVoiceProvider === 'eleven_v3' ? selectedPremiumVoice?.id ?? null : null,
+          voice_id: isNoVoice ? '' : resolvedVoiceId,
+          voice_provider: isNoVoice ? 'gemini' : effectiveVoiceProvider,
+          premium_voice_id:
+            !isNoVoice && effectiveVoiceProvider === 'eleven_v3'
+              ? (selectedPremiumVoice?.id ?? null)
+              : null,
           sfx_enabled: effectiveSfxEnabled,
           duration_seconds: effectiveLength,
           aspect_ratio: aspectRatio,
@@ -801,6 +828,8 @@ export const CreateWizard: React.FC<{
           character_mode: activeCharacterIds.length > 0 ? characterMode : 'off',
           user_supplied_music: selectedMusic?.source === 'user',
           user_supplied_voice: isCustomNarration,
+          narration_source: narrationSource,
+          no_voice: isNoVoice,
           reference_count: referenceCount,
           talking_character_enabled: talkingActive,
           lipsync_model: lipsyncModel,
@@ -832,6 +861,8 @@ export const CreateWizard: React.FC<{
     characterMode,
     selectedMusic?.source,
     isCustomNarration,
+    isNoVoice,
+    narrationSource,
     referenceCount,
     talkingActive,
     lipsyncModel,
@@ -884,6 +915,8 @@ export const CreateWizard: React.FC<{
       customVoiceUploadId: isCustomNarration ? customVoiceUploadId : null,
       musicTrackId: musicId,
       captionPreset,
+      captionsEnabled,
+      captionsTouched,
       captionTouched,
       lengthTier: effectiveLength,
       aspect_ratio: aspectRatio,
@@ -927,6 +960,8 @@ export const CreateWizard: React.FC<{
       customVoiceUploadId,
       musicId,
       captionPreset,
+      captionsEnabled,
+      captionsTouched,
       captionTouched,
       effectiveLength,
       aspectRatio,
@@ -1658,10 +1693,12 @@ export const CreateWizard: React.FC<{
           talking_character_enabled: talkingActive,
           lipsync_model: lipsyncModel,
           lipsync_consent_confirmed: talkingActive ? lipsyncConsentConfirmed : false,
-          voice_id: resolvedVoiceId,
-          voice_provider: effectiveVoiceProvider,
+          voice_id: isNoVoice ? '' : (resolvedVoiceId ?? ''),
+          voice_provider: isNoVoice ? 'gemini' : effectiveVoiceProvider,
           premium_voice_id:
-            effectiveVoiceProvider === 'eleven_v3' ? selectedPremiumVoice?.id ?? null : null,
+            !isNoVoice && effectiveVoiceProvider === 'eleven_v3'
+              ? (selectedPremiumVoice?.id ?? null)
+              : null,
           sfx_enabled: effectiveSfxEnabled,
           voice_speed: voiceSpeed,
           narration_source: narrationSource,
@@ -1669,6 +1706,7 @@ export const CreateWizard: React.FC<{
           narration_transcript: isCustomNarration ? narrationTranscript.trim() : undefined,
           music_track_id: musicId,
           caption_preset: captionPreset,
+          captions_enabled: captionsEnabled,
           length_tier: effectiveLength,
           duration_seconds: effectiveLength,
           aspect_ratio: aspectRatio,
@@ -2529,6 +2567,11 @@ export const CreateWizard: React.FC<{
 
                   {talkingCharacterEnabled && (
                     <div className="space-y-3 pt-1">
+                      {isNoVoice && (
+                        <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
+                          {t('wizard.noVoiceLipsyncNote')}
+                        </div>
+                      )}
                       {catalog.lipsync && !catalog.lipsync.configured && (
                         <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
                           {t('wizard.lipsyncNotConfiguredNote')}
@@ -2643,21 +2686,25 @@ export const CreateWizard: React.FC<{
             {t('wizard.soundHeading')}
           </h1>
 
-          {/* Narration source toggle (AI voice vs My own narration) */}
+          {/* Narration source toggle (AI voice vs My own narration vs No voice) */}
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <label className="block text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
                 {t('wizard.narrationModeLabel')}
               </label>
-              <SegmentedControl<'ai' | 'custom'>
+              <SegmentedControl<NarrationSource>
                 value={narrationSource}
                 onChange={(next) => {
                   setNarrationSource(next);
                   setCustomVoiceError(null);
+                  if (!captionsTouched) {
+                    setCaptionsEnabled(next !== 'none');
+                  }
                 }}
                 options={[
                   { value: 'ai', label: t('wizard.narrationModeAi') },
                   { value: 'custom', label: t('wizard.narrationModeCustom') },
+                  { value: 'none', label: t('wizard.narrationModeNone') },
                 ]}
               />
             </div>
@@ -2703,6 +2750,20 @@ export const CreateWizard: React.FC<{
                 sliderId="wizard-voice-speed"
                 stopSignal={`${step}:${narrationSource}`}
               />
+            ) : narrationSource === 'none' ? (
+              <div className="p-4 rounded-xl bg-[#FAFAF9] dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-[#FFF4EC] dark:bg-[#2A1810] border border-[#FFE4D1] dark:border-[#5C2B14] flex items-center justify-center shrink-0">
+                  <VolumeX className="w-4 h-4 text-[#E5540A]" aria-hidden="true" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                    {t('wizard.noVoiceHeading')}
+                  </p>
+                  <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] leading-relaxed">
+                    {t('wizard.noVoiceDesc')}
+                  </p>
+                </div>
+              </div>
             ) : (
               <div className="p-4 rounded-xl bg-[#FAFAF9] dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] space-y-3.5">
                 <div className="space-y-1">
@@ -3018,18 +3079,58 @@ export const CreateWizard: React.FC<{
             </div>
           </div>
 
-          {/* Captions (5 distinct live preview presets) */}
-          <div className="pt-4 border-t border-[#EAE7E3] dark:border-[#2D2724]">
-            <CaptionStylePicker
-              value={captionPreset}
-              onChange={(next) => {
-                setCaptionTouched(true);
-                setCaptionPreset(next);
-              }}
-              language={language}
-              label={t('wizard.captionStyleLabel')}
-              idPrefix="wizard-caption"
-            />
+          {/* Captions on/off switch + 5 live preview presets */}
+          <div className="pt-4 border-t border-[#EAE7E3] dark:border-[#2D2724] space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <label
+                  htmlFor="wizard-captions-toggle"
+                  className="block text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]"
+                >
+                  {t('wizard.captionsToggleLabel')}
+                </label>
+                <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                  {isNoVoice && !captionsEnabled
+                    ? t('wizard.captionsOffNote')
+                    : t('wizard.captionsToggleDesc')}
+                </p>
+              </div>
+              <button
+                id="wizard-captions-toggle"
+                type="button"
+                role="switch"
+                aria-checked={captionsEnabled}
+                aria-label={t('wizard.captionsToggleLabel')}
+                onClick={() => {
+                  setCaptionsTouched(true);
+                  setCaptionsEnabled((prev) => !prev);
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5540A] ${
+                  captionsEnabled
+                    ? 'bg-[#E5540A] border-[#E5540A]'
+                    : 'bg-[#EAE7E3] dark:bg-[#2D2724] border-[#D6D3CE] dark:border-[#443C38]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    captionsEnabled ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {captionsEnabled && (
+              <CaptionStylePicker
+                value={captionPreset}
+                onChange={(next) => {
+                  setCaptionTouched(true);
+                  setCaptionPreset(next);
+                }}
+                language={language}
+                label={t('wizard.captionStyleLabel')}
+                idPrefix="wizard-caption"
+              />
+            )}
           </div>
         </div>
       )}

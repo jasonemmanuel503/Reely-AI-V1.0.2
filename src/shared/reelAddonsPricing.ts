@@ -104,7 +104,9 @@ export interface ReelAddonsQuoteInput extends QuoteInput {
  */
 export function quoteReelWithAddons(input: ReelAddonsQuoteInput): CreditQuote {
   const base = calculateCreditQuote(input);
-  const useElevenV3 = input.voiceProvider === 'eleven_v3' && !input.userSuppliedVoice;
+  const isNoVoice = Boolean(input.noVoice) || input.narrationSource === 'none';
+  const useElevenV3 =
+    !isNoVoice && input.voiceProvider === 'eleven_v3' && !input.userSuppliedVoice;
   const useSfx = Boolean(input.sfxEnabled);
 
   if (!useElevenV3 && !useSfx) {

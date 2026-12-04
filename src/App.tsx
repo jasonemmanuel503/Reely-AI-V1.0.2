@@ -1261,6 +1261,8 @@ export default function App() {
               <ReelStudioView
                 projectId={activeProjectId}
                 musicTracks={catalog.musicTracks}
+                voices={catalog.voices}
+                languages={catalog.languages}
                 prices={catalog.prices}
                 lipsyncConfig={catalog.lipsync}
                 addonsConfig={catalog.addons}

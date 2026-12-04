@@ -418,7 +418,7 @@ export interface SceneItem {
   word_timings?: WordTimestamp[] | null;
   duration_ms: number;
   status: 'pending' | 'ready' | 'stopped' | 'failed';
-  voice_status?: 'pending' | 'ready' | 'stopped' | 'failed';
+  voice_status?: 'pending' | 'ready' | 'stopped' | 'failed' | 'none' | 'off';
   features_character?: boolean;
   voice_outdated?: boolean;
   image_error?: boolean;
@@ -702,7 +702,7 @@ export interface ProjectItem {
   sfx_enabled?: boolean;
   video_mode?: VideoMode | null;
   voice_speed: number;
-  narration_source?: 'ai' | 'custom';
+  narration_source?: NarrationSource;
   narration_upload_id?: string | null;
   narration_audio_url?: string | null;
   narration_duration_ms?: number;
@@ -936,10 +936,12 @@ export interface WizardStatePayload {
   premiumVoiceId?: string | null;
   sfxEnabled?: boolean;
   voiceSpeed: number;
-  narrationSource?: 'ai' | 'custom';
+  narrationSource?: NarrationSource;
   narrationTranscript?: string;
   musicTrackId: string | null;
   captionPreset: CaptionPreset;
+  captionsEnabled?: boolean;
+  captionsTouched?: boolean;
   captionTouched?: boolean;
   lengthTier: LengthTier;
   aspect_ratio?: AspectRatio;
@@ -950,11 +952,14 @@ export interface WizardStatePayload {
   pendingLengthTier?: LengthTier | null;
 }
 
+export type NarrationSource = 'ai' | 'custom' | 'none';
+
 export interface StudioActionPayload {
   projectId: string;
   action:
     | 'regenerate_scene'
     | 'regenerate_voice'
+    | 'add_voice'
     | 'regenerate_sfx'
     | 'regenerate_lipsync'
     | 'regenerate_video_clip'
@@ -972,6 +977,11 @@ export interface StudioActionPayload {
   regenerateVisual?: boolean;
   regenerateVoice?: boolean;
   lipsyncModel?: LipSyncModelId;
+  voiceId?: string;
+  voiceProvider?: VoiceProvider;
+  premiumVoiceId?: string | null;
+  voiceSpeed?: number;
+  enableCaptions?: boolean;
 }
 
 export interface FlowSession {

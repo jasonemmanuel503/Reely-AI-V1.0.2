@@ -7,12 +7,14 @@ import {
   ChevronDown,
   ChevronUp,
   Flag,
+  Loader2,
   Mic,
   Palette,
   PauseCircle,
   Play,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -22,6 +24,7 @@ import { ApiError, apiFetch, getAuthToken, saveScenesBulk, updateSceneCaptionPre
 import { CAPTION_PRESET_OPTIONS, getEffectiveCaptionPreset } from '../lib/captions.ts';
 import { t } from '../lib/i18n.ts';
 import { CaptionStylePicker } from './CaptionStylePicker.tsx';
+import { VoicePicker } from './VoicePicker.tsx';
 import {
   computeCombinedSceneTransform,
   DEFAULT_SCENE_EFFECTS,
@@ -44,16 +47,20 @@ import type {
   CaptionPreset,
   CreditBalance,
   JobItem,
+  Language,
   LipSyncCatalogConfig,
   LipSyncModelId,
   MotionPreset,
   MusicTrack,
+  NarrationSource,
   ProjectItem,
   SceneItem,
   StudioActionPayload,
   TransitionPreset,
   UpgradeReason,
   VoiceFeedbackPayload,
+  VoiceItem,
+  VoiceProvider,
 } from '../shared/types.ts';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import { ReelPlayer } from './ReelPlayer.tsx';
@@ -195,6 +202,8 @@ const ToggleSwitch: React.FC<{
 export const ReelStudioView: React.FC<{
   projectId: string;
   musicTracks: MusicTrack[];
+  voices?: VoiceItem[];
+  languages?: Language[];
   prices: Record<string, number>;
   lipsyncConfig?: LipSyncCatalogConfig;
   addonsConfig?: AddonsCatalogConfig;
@@ -215,6 +224,8 @@ export const ReelStudioView: React.FC<{
 }> = ({
   projectId,
   musicTracks,
+  voices = [],
+  languages = [],
   prices,
   lipsyncConfig,
   addonsConfig,
@@ -278,6 +289,24 @@ export const ReelStudioView: React.FC<{
     available: number;
   } | null>(null);
   const [upgradeBusy, setUpgradeBusy] = useState(false);
+
+  // Add voice modal state for "no voice" reels
+  const [addVoiceOpen, setAddVoiceOpen] = useState(false);
+  const [addVoiceLanguage, setAddVoiceLanguage] = useState('en');
+  const [addVoiceId, setAddVoiceId] = useState('');
+  const [addVoiceProvider, setAddVoiceProvider] = useState<VoiceProvider>('gemini');
+  const [addVoicePremiumId, setAddVoicePremiumId] = useState<string | null>(null);
+  const [addVoiceSpeed, setAddVoiceSpeed] = useState(1.0);
+  const [addVoiceEnableCaptions, setAddVoiceEnableCaptions] = useState(true);
+  const [addVoiceRenderAfter, setAddVoiceRenderAfter] = useState(true);
+  const [addVoiceBusy, setAddVoiceBusy] = useState(false);
+  const [addVoiceQuoteLoading, setAddVoiceQuoteLoading] = useState(false);
+  const [addVoiceQuote, setAddVoiceQuote] = useState<{
+    voiceCredits: number;
+    renderCredits: number;
+    totalCredits: number;
+    sceneCount: number;
+  } | null>(null);
 
   const sceneDraftsRef = useRef<Record<string, SceneDraft>>(sceneDrafts);
   sceneDraftsRef.current = sceneDrafts;
@@ -813,6 +842,174 @@ export const ReelStudioView: React.FC<{
     }
   }, [project, downloadingMp4, showNotice]);
 
+  const pickFallbackVoiceForLanguage = useCallback(
+    (langCode: string) => {
+      const pool = voices.filter((v) => v.language === langCode);
+      const list = pool.length > 0 ? pool : voices;
+      return (list.find((v) => v.tier === 'standard') ?? list[0])?.id ?? '';
+    },
+    [voices]
+  );
+
+  const openAddVoiceModal = useCallback(() => {
+    const curr = projectRef.current;
+    if (!curr) return;
+    const lang = curr.reel_language || 'en';
+    setAddVoiceLanguage(lang);
+    setAddVoiceId(pickFallbackVoiceForLanguage(lang));
+    setAddVoiceProvider('gemini');
+    setAddVoicePremiumId(null);
+    setAddVoiceSpeed(1.0);
+    setAddVoiceEnableCaptions(true);
+    setAddVoiceRenderAfter(true);
+    setAddVoiceOpen(true);
+  }, [pickFallbackVoiceForLanguage]);
+
+  useEffect(() => {
+    if (!addVoiceOpen || !project || project.narration_source !== 'none') return;
+    let cancelled = false;
+    setAddVoiceQuoteLoading(true);
+    void apiFetch<{
+      ok: boolean;
+      voiceCredits: number;
+      renderCredits: number;
+      totalCredits: number;
+      sceneCount: number;
+    }>(`/api/projects/${project.id}/add-voice/quote`, {
+      method: 'POST',
+      body: JSON.stringify({
+        voice_id: addVoiceId || null,
+        voice_provider: addVoiceProvider,
+        premium_voice_id: addVoiceProvider === 'eleven_v3' ? addVoicePremiumId : null,
+        render_after: addVoiceRenderAfter,
+      }),
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setAddVoiceQuote({
+            voiceCredits: res.voiceCredits,
+            renderCredits: res.renderCredits,
+            totalCredits: res.totalCredits,
+            sceneCount: res.sceneCount,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAddVoiceQuote(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAddVoiceQuoteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    addVoiceOpen,
+    project,
+    addVoiceId,
+    addVoiceProvider,
+    addVoicePremiumId,
+    addVoiceRenderAfter,
+  ]);
+
+  const handleExecuteAddVoice = useCallback(
+    async (overrides?: {
+      voiceId?: string;
+      voiceProvider?: VoiceProvider;
+      premiumVoiceId?: string | null;
+      voiceSpeed?: number;
+      enableCaptions?: boolean;
+      renderAfter?: boolean;
+    }) => {
+      const currProject = projectRef.current;
+      if (!currProject || addVoiceBusy) return;
+      const vId = overrides?.voiceId ?? addVoiceId;
+      const vProv = overrides?.voiceProvider ?? addVoiceProvider;
+      const vPrem = overrides?.premiumVoiceId !== undefined ? overrides.premiumVoiceId : addVoicePremiumId;
+      const vSpeed = overrides?.voiceSpeed ?? addVoiceSpeed;
+      const vCap = overrides?.enableCaptions ?? addVoiceEnableCaptions;
+      const vRender = overrides?.renderAfter ?? addVoiceRenderAfter;
+
+      setAddVoiceBusy(true);
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          voiceCreditsCharged: number;
+          voiceCreditsRefunded: number;
+          renderCredits: number;
+          renderJobId: string | null;
+          succeededScenes: number;
+          failedScenes: number;
+          balance: CreditBalance;
+        }>(`/api/projects/${currProject.id}/add-voice`, {
+          method: 'POST',
+          body: JSON.stringify({
+            voice_id: vId || null,
+            voice_provider: vProv,
+            premium_voice_id: vProv === 'eleven_v3' ? vPrem : null,
+            voice_speed: vSpeed,
+            enable_captions: vCap,
+            render_after: vRender,
+          }),
+        });
+        setAddVoiceOpen(false);
+        onBalanceChange(res.balance);
+        await load();
+        if (res.failedScenes > 0) {
+          showNotice(
+            'ok',
+            t('reel.addVoicePartialNotice', {
+              succeeded: res.succeededScenes,
+              failed: res.failedScenes,
+              refunded: res.voiceCreditsRefunded,
+            })
+          );
+        } else {
+          showNotice('ok', t('reel.addVoiceSuccessNotice', { count: res.succeededScenes }));
+        }
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 402 || err.status === 403)) {
+          const reason: UpgradeReason =
+            err.status === 403 ? 'premium_voice' : 'insufficient_credits';
+          setAddVoiceOpen(false);
+          setUpgradeModal({
+            reason,
+            needed: Number(err.data.needed ?? 0),
+            available: Number(err.data.available ?? 0),
+            payload: {
+              projectId: currProject.id,
+              action: 'add_voice',
+              voiceId: vId,
+              voiceProvider: vProv,
+              premiumVoiceId: vPrem,
+              voiceSpeed: vSpeed,
+              enableCaptions: vCap,
+            },
+          });
+        } else {
+          if (err instanceof ApiError && err.data?.balance) {
+            onBalanceChange(err.data.balance as CreditBalance);
+          }
+          showNotice('err', err instanceof ApiError ? t(err.errorKey) : t('reel.actionError'));
+        }
+      } finally {
+        setAddVoiceBusy(false);
+      }
+    },
+    [
+      addVoiceBusy,
+      addVoiceId,
+      addVoiceProvider,
+      addVoicePremiumId,
+      addVoiceSpeed,
+      addVoiceEnableCaptions,
+      addVoiceRenderAfter,
+      onBalanceChange,
+      load,
+      showNotice,
+    ]
+  );
+
   // Resume pending studio action automatically after returning from successful upgrade
   useEffect(() => {
     if (
@@ -826,6 +1023,14 @@ export const ReelStudioView: React.FC<{
     resumedActionRef.current = true;
     if (pendingStudioAction.action === 'render_video') {
       void handleStartRender();
+    } else if (pendingStudioAction.action === 'add_voice') {
+      void handleExecuteAddVoice({
+        voiceId: pendingStudioAction.voiceId,
+        voiceProvider: pendingStudioAction.voiceProvider,
+        premiumVoiceId: pendingStudioAction.premiumVoiceId,
+        voiceSpeed: pendingStudioAction.voiceSpeed,
+        enableCaptions: pendingStudioAction.enableCaptions,
+      });
     } else if (
       pendingStudioAction.action === 'regenerate_sfx' &&
       pendingStudioAction.sceneId
@@ -869,6 +1074,7 @@ export const ReelStudioView: React.FC<{
     handleRegenerateSfx,
     handleRegenerateLipSync,
     handleStartRender,
+    handleExecuteAddVoice,
     onConsumePendingAction,
   ]);
 
@@ -1304,6 +1510,7 @@ export const ReelStudioView: React.FC<{
   const handleUpdateProjectMeta = async (patch: {
     music_track_id?: string | null;
     caption_preset?: CaptionPreset;
+    captions_enabled?: boolean;
     apply_caption_to_all_scenes?: boolean;
   }) => {
     const prevProject = project;
@@ -1500,12 +1707,17 @@ export const ReelStudioView: React.FC<{
   };
 
   const studioScenes = project.scenes ?? [];
+  const projectNarrationSource: NarrationSource = project.narration_source ?? 'ai';
+  const isNoVoice = projectNarrationSource === 'none';
+  const captionsEnabled = project.captions_enabled !== false;
   const completedScenesCount = studioScenes.filter(
     (s) =>
       s.status === 'ready' &&
       Boolean(s.image_url) &&
-      s.voice_status === 'ready' &&
-      Boolean(s.audio_url),
+      (isNoVoice ||
+        s.voice_status === 'none' ||
+        s.voice_status === 'off' ||
+        (s.voice_status === 'ready' && Boolean(s.audio_url))),
   ).length;
   const isStoppedPartial = project.status === 'stopped_partial';
 
@@ -1635,6 +1847,7 @@ export const ReelStudioView: React.FC<{
                 title={project.title}
                 scenes={project.scenes ?? []}
                 captionPreset={project.caption_preset}
+                captionsEnabled={captionsEnabled}
                 aspectRatio={projectAspectRatio}
                 musicAudioUrl={activeMusic}
                 isFreeWatermarked={project.is_free_watermarked}
@@ -1903,28 +2116,49 @@ export const ReelStudioView: React.FC<{
                   const isSceneOverride = Boolean(activeScene?.caption_preset);
                   return (
                     <div className="space-y-1.5">
-                      <span className="block text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]">
-                        {t('reel.captionPreset')}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="block text-sm font-medium text-[#1C1917] dark:text-[#FAF8F6]">
+                          {t('reel.captionPreset')}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <label
+                            htmlFor="studio-captions-toggle"
+                            className="text-xs font-medium text-[#6B6560] dark:text-[#B0A8A2]"
+                          >
+                            {t('reel.captionsEnabledLabel')}
+                          </label>
+                          <ToggleSwitch
+                            id="studio-captions-toggle"
+                            label={t('reel.captionsEnabledLabel')}
+                            checked={captionsEnabled}
+                            onChange={(checked) =>
+                              void handleUpdateProjectMeta({ captions_enabled: checked })
+                            }
+                          />
+                        </div>
+                      </div>
                       <button
                         id="studio-caption"
                         type="button"
+                        disabled={!captionsEnabled}
                         onClick={() =>
                           setCaptionPickerState({
                             sceneId: activeScene?.id ?? studioScenes[0]?.id ?? '',
                             scope: isSceneOverride ? 'scene' : 'all',
                           })
                         }
-                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] hover:border-[#FFB27A] dark:hover:border-[#8A3D19] hover:bg-[#FFF4EC]/40 dark:hover:bg-[#2A1810]/60 text-left flex items-center justify-between gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5540A]"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] hover:border-[#FFB27A] dark:hover:border-[#8A3D19] hover:bg-[#FFF4EC]/40 dark:hover:bg-[#2A1810]/60 text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5540A]"
                       >
                         <span className="text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6] truncate">
-                          {currentCaptionLabel}
+                          {captionsEnabled ? currentCaptionLabel : t('reel.captionsDisabledLabel')}
                         </span>
-                        <span className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded bg-[#FAFAF9] dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] text-[#B8420A] dark:text-[#FF8C4C]">
-                          {isSceneOverride
-                            ? `${t('reel.captionOverrideBadge')} · #${(activeScene?.idx ?? 0) + 1}`
-                            : t('reel.captionProjectDefault')}
-                        </span>
+                        {captionsEnabled && (
+                          <span className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded bg-[#FAFAF9] dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] text-[#B8420A] dark:text-[#FF8C4C]">
+                            {isSceneOverride
+                              ? `${t('reel.captionOverrideBadge')} · #${(activeScene?.idx ?? 0) + 1}`
+                              : t('reel.captionProjectDefault')}
+                          </span>
+                        )}
                       </button>
                     </div>
                   );
@@ -2013,7 +2247,27 @@ export const ReelStudioView: React.FC<{
               </div>
             </div>
 
-            {project.status === 'ready' && project.narration_source !== 'custom' && (
+            {project.status === 'ready' && isNoVoice && (
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Mic className="w-4 h-4 text-[#E5540A] shrink-0" aria-hidden="true" />
+                    <h3 className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                      {t('reel.noVoiceStudioCardTitle')}
+                    </h3>
+                  </div>
+                  <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] leading-relaxed">
+                    {t('reel.noVoiceStudioCardDesc')}
+                  </p>
+                </div>
+                <PrimaryButton onClick={openAddVoiceModal} className="shrink-0">
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  <span>{t('reel.addVoiceButton')}</span>
+                </PrimaryButton>
+              </div>
+            )}
+
+            {project.status === 'ready' && project.narration_source === 'ai' && (
               <div className="p-5 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-3">
                 <div>
                   <h3 className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
@@ -2095,6 +2349,7 @@ export const ReelStudioView: React.FC<{
                 draft={sceneDrafts[sc.id]}
                 aspectRatio={projectAspectRatio}
                 projectCaptionPreset={project.caption_preset}
+                narrationSource={projectNarrationSource}
                 effects={projectEffects}
                 visualCost={computeSceneVisualCost(sc)}
                 voiceCost={computeSceneVoiceCost(sc)}
@@ -2477,6 +2732,112 @@ export const ReelStudioView: React.FC<{
             </div>
           );
         })()}
+      </ModalSheet>
+
+      {/* Add Voice Modal for "no voice" reels */}
+      <ModalSheet
+        open={addVoiceOpen}
+        onClose={() => !addVoiceBusy && setAddVoiceOpen(false)}
+        title={t('reel.addVoiceModalTitle')}
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] leading-relaxed">
+            {t('reel.addVoiceModalDesc')}
+          </p>
+
+          <VoicePicker
+            voices={voices}
+            languages={languages}
+            addons={addonsConfig}
+            language={addVoiceLanguage}
+            onLanguageChange={(nextLang) => {
+              setAddVoiceLanguage(nextLang);
+              const fallback = pickFallbackVoiceForLanguage(nextLang);
+              if (fallback) setAddVoiceId(fallback);
+            }}
+            voiceId={addVoiceId}
+            onSelectStandardVoice={(nextVoiceId) => setAddVoiceId(nextVoiceId)}
+            voiceProvider={addVoiceProvider}
+            onSelectVoiceProvider={(nextProv) => setAddVoiceProvider(nextProv)}
+            premiumVoiceId={addVoicePremiumId}
+            onSelectPremiumVoice={(pv) => setAddVoicePremiumId(pv.id)}
+            onlyFreeCredits={false}
+            voiceSpeed={addVoiceSpeed}
+            onVoiceSpeedChange={setAddVoiceSpeed}
+            showSpeedSlider
+            sliderId="studio-add-voice-speed"
+            stopSignal={addVoiceOpen}
+          />
+
+          <div className="space-y-2 pt-2 border-t border-[#EAE7E3] dark:border-[#2D2724]">
+            <label className="flex items-center gap-2.5 text-xs text-[#1C1917] dark:text-[#FAF8F6] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={addVoiceEnableCaptions}
+                onChange={(e) => setAddVoiceEnableCaptions(e.target.checked)}
+                className="accent-[#E5540A]"
+              />
+              <span>{t('reel.addVoiceEnableCaptions')}</span>
+            </label>
+            <label className="flex items-center gap-2.5 text-xs text-[#1C1917] dark:text-[#FAF8F6] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={addVoiceRenderAfter}
+                onChange={(e) => setAddVoiceRenderAfter(e.target.checked)}
+                className="accent-[#E5540A]"
+              />
+              <span>{t('reel.addVoiceRenderAfter')}</span>
+            </label>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[#FAFAF9] dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] space-y-1.5 text-xs">
+            {addVoiceQuoteLoading ? (
+              <div className="flex items-center gap-2 text-[#6B6560] dark:text-[#B0A8A2]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{t('wizard.quoteLoading')}</span>
+              </div>
+            ) : addVoiceQuote ? (
+              <>
+                <div className="flex justify-between text-[#6B6560] dark:text-[#B0A8A2]">
+                  <span>{t('reel.addVoiceQuoteVoice', { scenes: addVoiceQuote.sceneCount })}</span>
+                  <span className="font-mono tabular-nums">{addVoiceQuote.voiceCredits}</span>
+                </div>
+                {addVoiceQuote.renderCredits > 0 && (
+                  <div className="flex justify-between text-[#6B6560] dark:text-[#B0A8A2]">
+                    <span>{t('reel.addVoiceQuoteRender')}</span>
+                    <span className="font-mono tabular-nums">{addVoiceQuote.renderCredits}</span>
+                  </div>
+                )}
+                <div className="pt-1.5 border-t border-[#EAE7E3] dark:border-[#2D2724] flex justify-between font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                  <span>{t('reel.addVoiceQuoteTotal')}</span>
+                  <span className="font-mono tabular-nums text-[#B8420A] dark:text-[#FF8C4C]">
+                    {addVoiceQuote.totalCredits} {t('common.creditsSuffix')}
+                  </span>
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          <div className="flex gap-3">
+            <SecondaryButton
+              onClick={() => setAddVoiceOpen(false)}
+              disabled={addVoiceBusy}
+              className="flex-1"
+            >
+              {t('common.cancel')}
+            </SecondaryButton>
+            <PrimaryButton
+              onClick={() => void handleExecuteAddVoice()}
+              loading={addVoiceBusy}
+              disabled={addVoiceBusy || addVoiceQuoteLoading || !addVoiceQuote}
+              className="flex-1"
+            >
+              {addVoiceBusy
+                ? t('reel.addVoiceSubmitting')
+                : t('reel.addVoiceSubmit', { credits: addVoiceQuote?.totalCredits ?? 0 })}
+            </PrimaryButton>
+          </div>
+        </div>
       </ModalSheet>
 
       <Toast

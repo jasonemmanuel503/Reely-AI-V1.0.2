@@ -63,6 +63,7 @@ import {
   type CharacterConsistencyMode,
   type CustomNicheSpec,
   type MotionPreset,
+  type NarrationSource,
   type RecipeConfig,
   type ReferenceImageMode,
   type TransitionPreset,
@@ -184,7 +185,9 @@ import { getLipSyncCatalogConfig, getLipSyncProvider } from './server/lipsync/in
 import { inspectCharacterImageForLipSync } from './server/lipsync/safety.ts';
 import { runGenerateAvatarClipJob } from './server/avatarStudio.ts';
 import {
+  addVoiceToProject,
   getProjectSceneCounts,
+  quoteAddVoiceForProject,
   regenerateSceneLipSync,
   regenerateSceneSfx,
   regenerateSingleScene,
@@ -2745,7 +2748,7 @@ function handleAuthoritativeQuote(req: Request, res: Response) {
   const user = (req as Request & { user: AuthedUser }).user;
   const schema = z.object({
     style_id: z.string().min(1),
-    voice_id: z.string().min(1),
+    voice_id: z.string().optional().default(''),
     voice_provider: z.enum(['gemini', 'eleven_v3']).optional().default('gemini'),
     premium_voice_id: z.string().nullable().optional(),
     sfx_enabled: z.boolean().optional().default(false),
@@ -2763,6 +2766,8 @@ function handleAuthoritativeQuote(req: Request, res: Response) {
     character_mode: z.enum(['off', 'key_scenes', 'every_scene']).optional(),
     user_supplied_music: z.boolean().optional(),
     user_supplied_voice: z.boolean().optional(),
+    narration_source: z.enum(['ai', 'custom', 'none']).optional(),
+    no_voice: z.boolean().optional(),
     reference_count: z.number().int().min(0).max(REFERENCE_UPLOAD_CONFIG.maxFilesPerPrompt).optional().default(0),
     talking_character_enabled: z.boolean().optional().default(false),
     lipsync_model: z.string().optional(),
@@ -2781,10 +2786,15 @@ function handleAuthoritativeQuote(req: Request, res: Response) {
 
   const style = getActiveStyleById(d.style_id);
   if (!style) return res.status(400).json({ errorKey: 'wizard.submitErrorStyleInactive' });
-  const voice = getActiveVoiceById(d.voice_id);
-  if (!voice) return res.status(400).json({ errorKey: 'wizard.submitErrorVoiceInactive' });
 
-  const useElevenV3 = !d.user_supplied_voice && d.voice_provider === 'eleven_v3';
+  const isNoVoice = Boolean(d.no_voice) || d.narration_source === 'none';
+  const isCustomVoice = !isNoVoice && (Boolean(d.user_supplied_voice) || d.narration_source === 'custom');
+  const narrationSource: NarrationSource = isNoVoice ? 'none' : isCustomVoice ? 'custom' : 'ai';
+
+  const voice = isNoVoice ? null : (d.voice_id ? getActiveVoiceById(d.voice_id) : undefined);
+  if (!isNoVoice && !voice) return res.status(400).json({ errorKey: 'wizard.submitErrorVoiceInactive' });
+
+  const useElevenV3 = !isNoVoice && !isCustomVoice && d.voice_provider === 'eleven_v3';
   const useSfx = Boolean(d.sfx_enabled);
 
   if (useElevenV3) {
@@ -2811,7 +2821,7 @@ function handleAuthoritativeQuote(req: Request, res: Response) {
   const accountTier = getAccountTier(bal);
   const isPaidAccount = accountTier === 'paid' && !onlyFreeCredits;
   const { characterIds, characterMode } = normalizeSelectedCharacterSelection(d);
-  const talkingEnabled = Boolean(d.talking_character_enabled) && characterIds.length > 0 && characterMode !== 'off';
+  const talkingEnabled = !isNoVoice && Boolean(d.talking_character_enabled) && characterIds.length > 0 && characterMode !== 'off';
   const pricingSettings = getVideoPricingSettings();
 
   const quote = quoteReelWithAddons({
@@ -2822,9 +2832,11 @@ function handleAuthoritativeQuote(req: Request, res: Response) {
     characterMode,
     keyScenesShare: getKeyScenesCharacterShare(),
     styleMultiplier: style.image_cost_multiplier,
-    voiceTier: voice.tier,
+    voiceTier: voice?.tier ?? 'standard',
     userSuppliedMusic: d.user_supplied_music,
-    userSuppliedVoice: d.user_supplied_voice,
+    userSuppliedVoice: isCustomVoice,
+    noVoice: isNoVoice,
+    narrationSource,
     referenceCount: d.reference_count,
     talkingCharacterEnabled: talkingEnabled,
     lipsyncModel: normalizeLipSyncModelId(d.lipsync_model, getLipSyncDefaultModelId()),
@@ -2843,7 +2855,7 @@ function handleAuthoritativeQuote(req: Request, res: Response) {
   } else if (useSfx && !isPaidAccount) {
     blockedReason = 'sfx_addon';
     blockedErrorKey = 'wizard.submitErrorFreeSfx';
-  } else if (onlyFreeCredits && !d.user_supplied_voice && voice.tier === 'premium') {
+  } else if (onlyFreeCredits && !isNoVoice && !isCustomVoice && voice && voice.tier === 'premium') {
     blockedReason = 'premium_voice';
     blockedErrorKey = 'wizard.submitErrorFreeVoice';
   } else if (onlyFreeCredits && durationSeconds > 30) {
@@ -3068,19 +3080,20 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
     character_id: z.string().nullable().optional(),
     character_ids: z.array(z.string()).max(MAX_PROJECT_CHARACTERS).optional(),
     character_mode: z.enum(['off', 'key_scenes', 'every_scene']).optional(),
-    voice_id: z.string(),
+    voice_id: z.string().optional().default(''),
     voice_provider: z.enum(['gemini', 'eleven_v3']).optional().default('gemini'),
     premium_voice_id: z.string().nullable().optional(),
     sfx_enabled: z.boolean().optional().default(false),
     voice_speed: z.number().min(0.85).max(1.15).default(1.0),
     music_track_id: z.string().nullable().optional(),
     caption_preset: z.enum(['bold_pop', 'minimal', 'karaoke', 'cinematic', 'neon_box']).default('bold_pop'),
+    captions_enabled: z.boolean().optional(),
     length_tier: z.number().min(MIN_DURATION_SECONDS).max(MAX_DURATION_SECONDS).optional(),
     duration_seconds: z.number().min(MIN_DURATION_SECONDS).max(MAX_DURATION_SECONDS).optional(),
     aspect_ratio: z.enum(['9:16', '16:9']).default('9:16'),
     visual_density: z.enum(['rich', 'balanced', 'economy']).default('rich'),
     user_supplied_music: z.boolean().optional(),
-    narration_source: z.enum(['ai', 'custom']).default('ai'),
+    narration_source: z.enum(['ai', 'custom', 'none']).default('ai'),
     narration_upload_id: z.string().min(1).max(80).nullable().optional(),
     narration_transcript: z.string().max(120000).optional(),
     talking_character_enabled: z.boolean().optional().default(false),
@@ -3101,6 +3114,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
 
   const d = parsed.data;
   const isCustomNarration = d.narration_source === 'custom';
+  const isNoVoice = d.narration_source === 'none';
   if (!isCustomNarration && d.topic.trim().length < 3) {
     return res.status(400).json({ errorKey: 'pipeline.errorGeneric' });
   }
@@ -3225,11 +3239,11 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
     return res.status(429).json({ errorKey: 'pipeline.errorGeneric' });
   }
 
-  // Verify style & voice exist AND are active
+  // Verify style exists AND is active; verify voice only when AI/custom narration uses a voice row
   const style = getActiveStyleById(d.style_id);
   if (!style) return res.status(400).json({ errorKey: 'wizard.submitErrorStyleInactive' });
-  const voice = getActiveVoiceById(d.voice_id);
-  if (!voice) return res.status(400).json({ errorKey: 'wizard.submitErrorVoiceInactive' });
+  const voice = isNoVoice ? null : (d.voice_id ? getActiveVoiceById(d.voice_id) : undefined);
+  if (!isNoVoice && !voice) return res.status(400).json({ errorKey: 'wizard.submitErrorVoiceInactive' });
 
   const { characterIds: requestedCharIds, characterMode: rawCharMode } = normalizeSelectedCharacterSelection(d);
   const verifiedCharIds: string[] = [];
@@ -3247,7 +3261,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
   const accountTier = getAccountTier(bal);
   const isPaidAccount = accountTier === 'paid' && !onlyFree;
 
-  const useElevenV3 = !isCustomNarration && d.voice_provider === 'eleven_v3';
+  const useElevenV3 = !isNoVoice && !isCustomNarration && d.voice_provider === 'eleven_v3';
   const useSfx = Boolean(d.sfx_enabled);
   let resolvedPremiumVoiceId: string | null = null;
   let effectiveReelLanguage = d.reel_language;
@@ -3288,7 +3302,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
       upgradeReason: 'length_tier',
     });
   }
-  if (onlyFree && !isCustomNarration && voice.tier === 'premium') {
+  if (onlyFree && !isNoVoice && !isCustomNarration && voice && voice.tier === 'premium') {
     return res.status(403).json({
       errorKey: 'wizard.submitErrorFreeVoice',
       upgradeReason: 'premium_voice',
@@ -3352,11 +3366,12 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
   }
 
   const talkingCharacterEnabled =
-    Boolean(d.talking_character_enabled) && verifiedCharIds.length > 0 && characterMode !== 'off';
+    !isNoVoice && Boolean(d.talking_character_enabled) && verifiedCharIds.length > 0 && characterMode !== 'off';
   const resolvedLipSyncModel = normalizeLipSyncModelId(d.lipsync_model, getLipSyncDefaultModelId());
   if (talkingCharacterEnabled && !d.lipsync_consent_confirmed) {
     return res.status(400).json({ errorKey: 'wizard.lipsyncConsentRequired' });
   }
+  const captionsEnabled = d.captions_enabled !== undefined ? Boolean(d.captions_enabled) : !isNoVoice;
 
   const pricingSettings = getVideoPricingSettings();
   const quote = quoteReelWithAddons({
@@ -3367,9 +3382,11 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
     characterMode,
     keyScenesShare: getKeyScenesCharacterShare(),
     styleMultiplier: style.image_cost_multiplier,
-    voiceTier: voice.tier,
+    voiceTier: voice?.tier ?? 'standard',
     userSuppliedMusic: d.user_supplied_music,
     userSuppliedVoice: isCustomNarration,
+    noVoice: isNoVoice,
+    narrationSource: d.narration_source,
     referenceCount: resolvedRefs.length,
     talkingCharacterEnabled,
     lipsyncModel: resolvedLipSyncModel,
@@ -3417,13 +3434,13 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
           id, user_id, title, niche_id, sub_niche_id, custom_niche_json, recipe_version, reel_language, topic,
           style_id, character_id, character_ids_json, character_mode, voice_id, voice_provider,
           premium_voice_id, sfx_enabled, voice_speed,
-          music_track_id, caption_preset, length_tier, aspect_ratio, visual_density, status,
+          music_track_id, caption_preset, captions_enabled, length_tier, aspect_ratio, visual_density, status,
           credits_quoted, credits_final, thumbnail_url, is_free_watermarked, references_json,
           request_id, completed_unseen, narration_source, narration_upload_id, narration_audio_ref,
           narration_duration_ms, narration_transcript, narration_word_timings_json,
           talking_character_enabled, lipsync_model, lipsync_consent_confirmed, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'creating', ?, ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'creating', ?, ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         projectId,
         user.id,
@@ -3437,13 +3454,14 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
         verifiedCharIds[0] ?? null,
         JSON.stringify(verifiedCharIds),
         characterMode,
-        d.voice_id,
+        isNoVoice ? '' : d.voice_id,
         resolvedVoiceProvider,
         resolvedPremiumVoiceId,
         useSfx ? 1 : 0,
         d.voice_speed,
         d.music_track_id ?? null,
         d.caption_preset,
+        captionsEnabled ? 1 : 0,
         durationSeconds,
         aspectRatio,
         visualDensity,
@@ -3452,7 +3470,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
         onlyFree ? 1 : 0,
         JSON.stringify(resolvedRefs),
         clientRequestId,
-        isCustomNarration ? 'custom' : 'ai',
+        isNoVoice ? 'none' : isCustomNarration ? 'custom' : 'ai',
         isCustomNarration ? (d.narration_upload_id ?? null) : null,
         narrationAudioRef,
         narrationDurationMs,
@@ -3477,7 +3495,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
       db.prepare(
         `INSERT INTO jobs (id, project_id, kind, type, status, current_step, message_key, progress_pct, progress, completed_units, total_units, attempts, last_heartbeat_at, created_at, updated_at)
          VALUES (?, ?, 'generate_reel', 'generate_reel', 'queued', 'validate', 'pipeline.step_validate', 5, 5, 0, ?, 1, ?, ?, ?)`
-      ).run(jobId, projectId, quote.scene_count * (isCustomNarration ? 1 : 2), now, now, now);
+      ).run(jobId, projectId, quote.scene_count * (isCustomNarration || isNoVoice ? 1 : 2), now, now, now);
 
       return { ok: true as const, deduplicated: false as const, projectId, jobId };
     });
@@ -5762,6 +5780,7 @@ app.patch('/api/projects/:id', requireAuth, (req, res) => {
     title: z.string().min(1).max(100).optional(),
     music_track_id: z.string().nullable().optional(),
     caption_preset: z.enum(CAPTION_PRESETS).optional(),
+    captions_enabled: z.boolean().optional(),
     apply_caption_to_all_scenes: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -5783,6 +5802,10 @@ app.patch('/api/projects/:id', requireAuth, (req, res) => {
   if (parsed.data.caption_preset !== undefined) {
     sets.push('caption_preset = ?');
     vals.push(parsed.data.caption_preset);
+  }
+  if (parsed.data.captions_enabled !== undefined) {
+    sets.push('captions_enabled = ?');
+    vals.push(parsed.data.captions_enabled ? 1 : 0);
   }
 
   vals.push(req.params.id, user.id);
@@ -6537,6 +6560,88 @@ app.post('/api/projects/:id/render', requireAuth, rateLimit(10), async (req, res
     job: await hydrateJobRow(createdRow),
     cost,
     balance: getUserCreditBalance(user.id),
+  });
+});
+
+// Quote and add AI voiceover to an existing "no voice" reel from Reel Studio
+app.post('/api/projects/:id/add-voice/quote', requireAuth, (req, res) => {
+  const user = (req as Request & { user: AuthedUser }).user;
+  const schema = z.object({
+    voice_id: z.string().nullable().optional(),
+    voice_provider: z.enum(['gemini', 'eleven_v3']).optional().default('gemini'),
+    premium_voice_id: z.string().nullable().optional(),
+    render_after: z.boolean().optional().default(true),
+  });
+  const parsed = schema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ errorKey: 'reel.actionError' });
+
+  const result = quoteAddVoiceForProject({
+    projectId: req.params.id,
+    userId: user.id,
+    voiceId: parsed.data.voice_id,
+    voiceProvider: parsed.data.voice_provider,
+    premiumVoiceId: parsed.data.premium_voice_id,
+    renderAfter: parsed.data.render_after,
+  });
+
+  if (!result.ok) {
+    return res.status(result.httpStatus).json({
+      errorKey: result.errorKey,
+      upgradeReason: result.upgradeReason,
+    });
+  }
+
+  const bal = getUserCreditBalance(user.id);
+  res.json({
+    ...result,
+    availableCredits: bal.total,
+    canAfford: bal.total >= result.totalCredits,
+    shortfall: Math.max(0, result.totalCredits - bal.total),
+  });
+});
+
+app.post('/api/projects/:id/add-voice', requireAuth, rateLimit(10), async (req, res) => {
+  const user = (req as Request & { user: AuthedUser }).user;
+  const schema = z.object({
+    voice_id: z.string().nullable().optional(),
+    voice_provider: z.enum(['gemini', 'eleven_v3']).optional().default('gemini'),
+    premium_voice_id: z.string().nullable().optional(),
+    voice_speed: z.number().min(0.85).max(1.15).optional().default(1.0),
+    enable_captions: z.boolean().optional(),
+    render_after: z.boolean().optional().default(true),
+  });
+  const parsed = schema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ errorKey: 'reel.actionError' });
+
+  const result = await addVoiceToProject({
+    projectId: req.params.id,
+    userId: user.id,
+    voiceId: parsed.data.voice_id,
+    voiceProvider: parsed.data.voice_provider,
+    premiumVoiceId: parsed.data.premium_voice_id,
+    voiceSpeed: parsed.data.voice_speed,
+    enableCaptions: parsed.data.enable_captions,
+    renderAfter: parsed.data.render_after,
+  });
+
+  if (!result.ok) {
+    return res.status(result.httpStatus).json({
+      ...result,
+      balance: getUserCreditBalance(user.id),
+    });
+  }
+
+  let renderJob: unknown = null;
+  if (result.renderJobId) {
+    const rRow = db.prepare('SELECT * FROM jobs WHERE id = ?').get(result.renderJobId) as Record<string, unknown> | undefined;
+    if (rRow) {
+      renderJob = await hydrateJobRow(rRow);
+    }
+  }
+
+  res.json({
+    ...result,
+    job: renderJob,
   });
 });
 

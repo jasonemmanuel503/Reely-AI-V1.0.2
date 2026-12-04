@@ -20,6 +20,7 @@ export interface ExportReelOptions {
   title: string;
   scenes: SceneItem[];
   captionPreset: CaptionPreset;
+  captionsEnabled?: boolean;
   aspectRatio?: AspectRatio;
   musicUrl?: string | null;
   musicVolume?: number; // 0..1, default 0.25
@@ -152,6 +153,7 @@ function drawSceneFrame(
     progress: number;
     globalTimeSec: number;
     captionPreset: CaptionPreset;
+    captionsEnabled?: boolean;
     aspectRatio: AspectRatio;
     isWatermarked: boolean;
     noiseScratchCanvas?: HTMLCanvasElement | null;
@@ -165,6 +167,7 @@ function drawSceneFrame(
     progress,
     globalTimeSec,
     captionPreset,
+    captionsEnabled = true,
     aspectRatio,
     isWatermarked,
     noiseScratchCanvas,
@@ -221,24 +224,25 @@ function drawSceneFrame(
     noiseScratchCanvas,
   );
 
-  // Bottom legibility gradient
-  const legGrad = ctx.createLinearGradient(0, height * 0.62, 0, height);
-  legGrad.addColorStop(0, 'rgba(0,0,0,0)');
-  legGrad.addColorStop(1, 'rgba(0,0,0,0.65)');
-  ctx.fillStyle = legGrad;
-  ctx.fillRect(0, height * 0.62, width, height * 0.38);
+  // Bottom legibility gradient + Shared 5-preset caption renderer (when captions are enabled)
+  if (captionsEnabled && scene.narration_text) {
+    const legGrad = ctx.createLinearGradient(0, height * 0.62, 0, height);
+    legGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    legGrad.addColorStop(1, 'rgba(0,0,0,0.65)');
+    ctx.fillStyle = legGrad;
+    ctx.fillRect(0, height * 0.62, width, height * 0.38);
 
-  // Shared 5-preset caption renderer with aspect-ratio-aware safe margins & sizing
-  drawCaptionOnCanvas(ctx, {
-    width,
-    height,
-    narrationText: scene.narration_text,
-    progress,
-    preset: getEffectiveCaptionPreset(scene, { caption_preset: captionPreset }),
-    aspectRatio,
-    wordTimings: scene.word_timings,
-    durationMs: scene.duration_ms,
-  });
+    drawCaptionOnCanvas(ctx, {
+      width,
+      height,
+      narrationText: scene.narration_text,
+      progress,
+      preset: getEffectiveCaptionPreset(scene, { caption_preset: captionPreset }),
+      aspectRatio,
+      wordTimings: scene.word_timings,
+      durationMs: scene.duration_ms,
+    });
+  }
 
   if (isWatermarked) {
     const s = Math.min(width, height) / 1080;
@@ -389,6 +393,7 @@ async function exportViaWebCodecsMp4(
       progress,
       globalTimeSec: tSec,
       captionPreset: options.captionPreset,
+      captionsEnabled: options.captionsEnabled !== false,
       aspectRatio,
       isWatermarked: Boolean(options.isWatermarked),
       noiseScratchCanvas,
@@ -534,6 +539,7 @@ async function exportViaMediaRecorderFallback(
         progress,
         globalTimeSec: elapsedSec,
         captionPreset: options.captionPreset,
+        captionsEnabled: options.captionsEnabled !== false,
         aspectRatio,
         isWatermarked: Boolean(options.isWatermarked),
         noiseScratchCanvas,

@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   calculateCreditQuote,
+  getRenderCreditCost,
   getSceneCountForDuration,
   LONG_SCRIPT_THRESHOLD_S,
   MAX_PROJECT_CHARACTERS,
@@ -23,12 +24,13 @@ import {
   quoteReelWithAddons,
   shortenNarrationToCharBudget,
 } from '../src/shared/reelAddonsPricing.ts';
-import { getSfxPricing } from '../src/shared/videoPricing.ts';
+import { getAccountTier, getSfxPricing } from '../src/shared/videoPricing.ts';
 import { REFERENCE_UPLOAD_CONFIG } from '../src/shared/referenceConfig.ts';
 import type {
   CharacterConsistencyMode,
   CustomNicheSpec,
   LengthTier,
+  NarrationSource,
   RecipeConfig,
   ReferenceBrief,
   ReferenceImageMode,
@@ -50,6 +52,7 @@ import {
   getPriceMap,
   getUserCreditBalance,
   getVideoPricingSettings,
+  isPremiumVoiceEnabled,
   recordVideoCostLedgerEntry,
   refundCreditsToOriginalLots,
   reserveCredits,
@@ -86,6 +89,8 @@ import {
   splitTimedTranscriptIntoScenes,
 } from './narrationIngest.ts';
 import { dispatchJobCompletionNotification } from './notifications.ts';
+import { runRenderVideoJob } from './renderer.ts';
+import { getActiveVoiceById, hasActiveJobForProject } from './store/sqliteStore.ts';
 import {
   getLocalReferenceRecord,
   getUploadRow,
@@ -154,7 +159,9 @@ export function getProjectSceneCounts(projectId: string): ProjectSceneCounts {
   for (const r of rows) {
     const imgDone = r.status === 'ready' && Boolean(r.image_url && r.image_url.trim().length > 0);
     const voiceDone =
-      r.voice_status === 'ready' && Boolean(r.audio_url && r.audio_url.trim().length > 0);
+      r.voice_status === 'none' ||
+      r.voice_status === 'off' ||
+      (r.voice_status === 'ready' && Boolean(r.audio_url && r.audio_url.trim().length > 0));
     if (imgDone) completedVisuals += 1;
     if (voiceDone) completedVoices += 1;
     if (imgDone && voiceDone) completedScenes += 1;
@@ -166,6 +173,48 @@ export function getProjectSceneCounts(projectId: string): ProjectSceneCounts {
     completedVisuals,
     completedVoices,
   };
+}
+
+/**
+ * Computes planned per-scene durations (in ms) from script word counts and pauses
+ * so a silent ("No voice") reel matches the requested duration tier accurately.
+ */
+export function allocatePlannedSceneDurationsMs(
+  wordCounts: number[],
+  pausesMs: number[],
+  targetTotalSeconds: number,
+): number[] {
+  const n = wordCounts.length;
+  if (n === 0) return [];
+  const minSceneMs = 1500;
+  const targetTotalMs = Math.max(n * minSceneMs, Math.round(targetTotalSeconds * 1000));
+  const rawWeights = wordCounts.map((wc, idx) =>
+    Math.max(minSceneMs, Math.round((Math.max(1, wc) / 2.3) * 1000) + Math.max(0, pausesMs[idx] ?? 0)),
+  );
+  const rawSum = Math.max(1, rawWeights.reduce((acc, w) => acc + w, 0));
+
+  const durations = rawWeights.map((w) => Math.max(minSceneMs, Math.round((w / rawSum) * targetTotalMs)));
+  let diff = targetTotalMs - durations.reduce((acc, d) => acc + d, 0);
+
+  // Adjust excess/deficit on scenes without dropping any scene below minSceneMs
+  let cursor = n - 1;
+  let guard = 0;
+  while (diff !== 0 && guard < n * 4) {
+    guard += 1;
+    if (diff > 0) {
+      durations[cursor] += diff;
+      diff = 0;
+    } else {
+      const availableToCut = durations[cursor] - minSceneMs;
+      if (availableToCut > 0) {
+        const cut = Math.min(availableToCut, -diff);
+        durations[cursor] -= cut;
+        diff += cut;
+      }
+      cursor = cursor === 0 ? n - 1 : cursor - 1;
+    }
+  }
+  return durations;
 }
 
 function logPipelineTiming(entry: {
@@ -1022,11 +1071,14 @@ export async function resumeStoppedGenerationJob(
     .prepare('SELECT tier FROM voices WHERE id = ?')
     .get(project.voice_id) as { tier: VoiceTier } | undefined;
 
+  const isNoVoice = project.narration_source === 'none';
+  const isCustomNarration = project.narration_source === 'custom';
+
   const alreadyPaid = Math.max(project.credits_quoted || 0, project.credits_final || 0);
   const counts = getProjectSceneCounts(projectId);
 
   let extraCost = 0;
-  if (style && voice) {
+  if (style && (voice || isNoVoice)) {
     let refCount = 0;
     try {
       const parsedRefs = project.references_json ? JSON.parse(project.references_json) : [];
@@ -1039,7 +1091,9 @@ export async function resumeStoppedGenerationJob(
     const charMode = resolveProjectCharacterMode(project, charIds.length > 0);
     const pricingSettings = getVideoPricingSettings();
     const resumeVoiceProvider: VoiceProvider =
-      project.voice_provider === 'eleven_v3' && project.premium_voice_id ? 'eleven_v3' : 'gemini';
+      !isNoVoice && project.voice_provider === 'eleven_v3' && project.premium_voice_id
+        ? 'eleven_v3'
+        : 'gemini';
     const currentQuote = quoteReelWithAddons({
       durationSeconds: project.length_tier,
       aspectRatio: normalizeAspectRatio(project.aspect_ratio),
@@ -1048,10 +1102,12 @@ export async function resumeStoppedGenerationJob(
       characterMode: charMode,
       keyScenesShare: getKeyScenesCharacterShare(),
       styleMultiplier: style.image_cost_multiplier,
-      voiceTier: voice.tier,
-      userSuppliedVoice: project.narration_source === 'custom',
+      voiceTier: voice?.tier ?? 'standard',
+      userSuppliedVoice: isCustomNarration,
+      noVoice: isNoVoice,
+      narrationSource: isNoVoice ? 'none' : isCustomNarration ? 'custom' : 'ai',
       referenceCount: refCount,
-      talkingCharacterEnabled: Boolean(project.talking_character_enabled),
+      talkingCharacterEnabled: !isNoVoice && Boolean(project.talking_character_enabled),
       lipsyncModel: project.lipsync_model,
       lipsyncMaxClipSeconds: getLipSyncMaxClipSeconds(),
       prices: getPriceMap(),
@@ -1063,10 +1119,11 @@ export async function resumeStoppedGenerationJob(
     if (currentQuote.total > alreadyPaid) {
       const deltaTotal = currentQuote.total - alreadyPaid;
       if (counts.totalScenes > 0) {
-        const remainingUnits =
-          Math.max(0, counts.totalScenes - counts.completedVisuals) +
-          Math.max(0, counts.totalScenes - counts.completedVoices);
-        const totalUnits = counts.totalScenes * 2;
+        const remainingUnits = isNoVoice
+          ? Math.max(0, counts.totalScenes - counts.completedVisuals)
+          : Math.max(0, counts.totalScenes - counts.completedVisuals) +
+            Math.max(0, counts.totalScenes - counts.completedVoices);
+        const totalUnits = counts.totalScenes * (isNoVoice ? 1 : 2);
         extraCost = remainingUnits > 0 ? Math.ceil(deltaTotal * (remainingUnits / Math.max(1, totalUnits))) : 0;
       } else {
         extraCost = deltaTotal;
@@ -1100,10 +1157,12 @@ export async function resumeStoppedGenerationJob(
     db.prepare(
       "UPDATE scenes SET status = 'pending', last_error = NULL WHERE project_id = ? AND (status != 'ready' OR image_url = '')",
     ).run(projectId);
-    db.prepare(
-      "UPDATE scenes SET voice_status = 'pending', voice_outdated = 0, last_error = NULL WHERE project_id = ? AND (voice_status != 'ready' OR audio_url IS NULL OR audio_url = '')",
-    ).run(projectId);
-    if (project.talking_character_enabled) {
+    if (!isNoVoice) {
+      db.prepare(
+        "UPDATE scenes SET voice_status = 'pending', voice_outdated = 0, last_error = NULL WHERE project_id = ? AND voice_status NOT IN ('none', 'off') AND (voice_status != 'ready' OR audio_url IS NULL OR audio_url = '')",
+      ).run(projectId);
+    }
+    if (!isNoVoice && project.talking_character_enabled) {
       db.prepare(
         "UPDATE scenes SET lipsync_status = 'queued' WHERE project_id = ? AND features_character = 1 AND lipsync_status NOT IN ('ready', 'fallback')",
       ).run(projectId);
@@ -1125,8 +1184,9 @@ export async function resumeStoppedGenerationJob(
        WHERE id = ?`,
     ).run(nextTotalCredits, nextTotalCredits, JSON.stringify(nextState), now, projectId);
 
-    const completedUnits = counts.completedVisuals + counts.completedVoices;
-    const totalUnits = Math.max(1, counts.totalScenes * 2);
+    const unitFactor = isNoVoice ? 1 : 2;
+    const completedUnits = counts.completedVisuals + (isNoVoice ? 0 : counts.completedVoices);
+    const totalUnits = Math.max(1, counts.totalScenes * unitFactor);
     const initialPct = counts.totalScenes > 0 ? Math.min(92, Math.max(10, Math.round(58 + (completedUnits / totalUnits) * 34))) : 8;
 
     db.prepare(
@@ -1138,7 +1198,7 @@ export async function resumeStoppedGenerationJob(
       initialPct,
       initialPct,
       completedUnits,
-      counts.totalScenes > 0 ? counts.totalScenes * 2 : 1,
+      counts.totalScenes > 0 ? counts.totalScenes * unitFactor : 1,
       JSON.stringify({
         credits_reserved: extraCost,
         resumed_from_stopped: true,
@@ -1339,7 +1399,31 @@ export function resolveRecipeForProject(
   return { subNiche: undefined, customNiche: null, recipe: null };
 }
 
-export async function runGenerateReelJob(projectId: string, jobId: string) {
+export interface GenerateReelPipelineDeps {
+  moderateTopic?: typeof moderateTopic;
+  generateBestHook?: typeof generateBestHook;
+  writeNativeScript?: typeof writeNativeScript;
+  generateLongFormScript?: typeof generateLongFormScript;
+  runRetentionEditor?: typeof runRetentionEditor;
+  splitScriptIntoScenes?: typeof splitScriptIntoScenes;
+  generateVisualImage?: typeof generateVisualImage;
+  synthesizeSceneVoiceWav?: typeof synthesizeSceneVoiceWav;
+}
+
+export async function runGenerateReelJob(
+  projectId: string,
+  jobId: string,
+  deps?: GenerateReelPipelineDeps,
+) {
+  const callModerateTopic = deps?.moderateTopic ?? moderateTopic;
+  const callGenerateBestHook = deps?.generateBestHook ?? generateBestHook;
+  const callWriteNativeScript = deps?.writeNativeScript ?? writeNativeScript;
+  const callGenerateLongFormScript = deps?.generateLongFormScript ?? generateLongFormScript;
+  const callRunRetentionEditor = deps?.runRetentionEditor ?? runRetentionEditor;
+  const callSplitScriptIntoScenes = deps?.splitScriptIntoScenes ?? splitScriptIntoScenes;
+  const callGenerateVisualImage = deps?.generateVisualImage ?? generateVisualImage;
+  const callSynthesizeSceneVoiceWav = deps?.synthesizeSceneVoiceWav ?? synthesizeSceneVoiceWav;
+
   if (activeGenerationJobs.has(jobId)) {
     return;
   }
@@ -1397,7 +1481,14 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       | undefined;
 
     if (!project) return;
-    const isCustomNarration = project.narration_source === 'custom';
+    const narrationSource: NarrationSource =
+      project.narration_source === 'custom'
+        ? 'custom'
+        : project.narration_source === 'none'
+          ? 'none'
+          : 'ai';
+    const isCustomNarration = narrationSource === 'custom';
+    const isNoVoice = narrationSource === 'none';
     if (project.status === 'ready') {
       recordJobEvent(projectId, jobId, 'finish', 'pipeline.step_finish', 'completed', 100, null, {
         projectStatus: 'ready',
@@ -1449,21 +1540,29 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         }
       | undefined;
 
-    const voice = db.prepare('SELECT * FROM voices WHERE id = ?').get(project.voice_id) as
-      | {
-          id: string;
-          tier: VoiceTier;
-          prebuilt_gemini_voice: string;
-          name: string;
-        }
-      | undefined;
+    const voice = project.voice_id
+      ? (db.prepare('SELECT * FROM voices WHERE id = ?').get(project.voice_id) as
+          | {
+              id: string;
+              tier: VoiceTier;
+              prebuilt_gemini_voice: string;
+              name: string;
+            }
+          | undefined)
+      : undefined;
+    const effectiveVoice = voice ?? {
+      id: project.voice_id || '',
+      tier: 'standard' as VoiceTier,
+      prebuilt_gemini_voice: 'Kore',
+      name: 'No voice',
+    };
 
     const pricingSettings = getVideoPricingSettings();
     const premiumVoice =
-      project.voice_provider === 'eleven_v3' && project.premium_voice_id
+      !isNoVoice && project.voice_provider === 'eleven_v3' && project.premium_voice_id
         ? getPremiumVoiceById(project.premium_voice_id)
         : undefined;
-    const usingElevenV3 = Boolean(!isCustomNarration && project.voice_provider === 'eleven_v3' && premiumVoice);
+    const usingElevenV3 = Boolean(!isCustomNarration && !isNoVoice && project.voice_provider === 'eleven_v3' && premiumVoice);
     const sfxEnabled = Boolean(project.sfx_enabled && pricingSettings.sfx_enabled);
 
     let lang = db.prepare('SELECT * FROM languages WHERE code = ?').get(project.reel_language) as
@@ -1493,7 +1592,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       }
     }
 
-    if (!subNiche || !recipe || !style || !voice || !lang) {
+    if (!subNiche || !recipe || !style || (!isNoVoice && !voice) || !lang) {
       if (creditsReserved > 0 && !hasJobSettlementOrRefund(projectId, jobId)) {
         refundCreditsToOriginalLots({
           userId: project.user_id,
@@ -1562,7 +1661,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
               .filter(Boolean)
               .join(' — ')
           : project.topic;
-        const mod = await moderateTopic(moderationInput, subNiche.slug, controller.signal);
+        const mod = await callModerateTopic(moderationInput, subNiche.slug, controller.signal);
         logPipelineTiming({
           projectId,
           jobId,
@@ -1627,7 +1726,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
           const customNichePrompt = customNiche
             ? { name: customNiche.name, description: customNiche.description }
             : null;
-          const hookResult = await generateBestHook({
+          const hookResult = await callGenerateBestHook({
             topic: project.topic,
             subNicheName: subNiche.name,
             languageName: lang.name,
@@ -1663,7 +1762,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
             ? { name: customNiche.name, description: customNiche.description }
             : null;
           if (project.length_tier > LONG_SCRIPT_THRESHOLD_S) {
-            const longForm = await generateLongFormScript({
+            const longForm = await callGenerateLongFormScript({
               hook: bestHook,
               topic: project.topic,
               durationSeconds: project.length_tier,
@@ -1677,7 +1776,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
             generatedScript = longForm.script;
             logUsages('long_form_script', longForm.usage);
           } else {
-            const scriptResult = await writeNativeScript({
+            const scriptResult = await callWriteNativeScript({
               hook: bestHook,
               topic: project.topic,
               durationSeconds: project.length_tier,
@@ -1713,7 +1812,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
           const stepStart = Date.now();
           recordJobEvent(projectId, jobId, 'editor', 'pipeline.step_editor', 'running', 48);
           if (project.length_tier <= LONG_SCRIPT_THRESHOLD_S) {
-            const edited = await runRetentionEditor({
+            const edited = await callRunRetentionEditor({
               script: generatedScript,
               languageName: lang.name,
               recipe,
@@ -1968,7 +2067,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
             );
           }
         } else {
-          const split = await splitScriptIntoScenes({
+          const split = await callSplitScriptIntoScenes({
             script: finalScript,
             sceneCount,
             aspectRatio,
@@ -2011,10 +2110,20 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
 
           const projectLipSyncModel = normalizeLipSyncModelId(project.lipsync_model);
           const talkingEnabledOnProject =
+            !isNoVoice &&
             Boolean(project.talking_character_enabled) &&
             Boolean(project.lipsync_consent_confirmed) &&
             projectCharacters.length > 0 &&
             characterMode !== 'off';
+
+          const plannedNoVoiceDurationsMs = isNoVoice
+            ? allocatePlannedSceneDurationsMs(
+                split.scenes.map((sc) => sc.narration_text.split(/\s+/).filter(Boolean).length),
+                split.scenes.map((sc) => sc.pause_after_ms),
+                project.length_tier,
+              )
+            : null;
+          const initialSceneVoiceStatus = isNoVoice ? 'none' : 'pending';
 
           const insertScene = db.prepare(`
             INSERT INTO scenes (
@@ -2024,7 +2133,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
               features_character, voice_outdated, voice_status, status,
               lipsync_status, lipsync_model
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, 'pending', 'pending', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', ?, ?)
           `);
 
           const insertAllTx = db.transaction(() => {
@@ -2033,6 +2142,9 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
               const featuresChar =
                 Boolean(sc.features_character) && projectCharacters.length > 0 && characterMode !== 'off';
               const initialLipStatus = talkingEnabledOnProject && featuresChar ? 'queued' : 'off';
+              const sceneDurationMs = plannedNoVoiceDurationsMs
+                ? plannedNoVoiceDurationsMs[idx]
+                : Math.round((sc.narration_text.split(/\s+/).length / 2.3) * 1000) + sc.pause_after_ms;
               insertScene.run(
                 sid,
                 projectId,
@@ -2044,12 +2156,13 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
                 sc.motion_preset,
                 sc.transition_preset,
                 sc.on_screen_text,
-                Math.round((sc.narration_text.split(/\s+/).length / 2.3) * 1000) + sc.pause_after_ms,
+                sceneDurationMs,
                 defaultNoiseIntensity,
                 defaultNoiseAtmosphere,
                 defaultNoiseOpacity,
                 defaultShakeIntensity,
                 featuresChar ? 1 : 0,
+                initialSceneVoiceStatus,
                 initialLipStatus,
                 initialLipStatus === 'queued' ? projectLipSyncModel : null,
               );
@@ -2086,13 +2199,13 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       const pendingVisualScenes = existingScenes.filter(
         (sc) => !sc.image_url || sc.status !== 'ready',
       );
-      const pendingVoiceScenes = existingScenes.filter(
-        (sc) => !sc.audio_url || sc.voice_status !== 'ready',
-      );
+      const pendingVoiceScenes = isNoVoice
+        ? []
+        : existingScenes.filter((sc) => !sc.audio_url || sc.voice_status !== 'ready');
 
       let completedVisuals = totalScenes - pendingVisualScenes.length;
-      let completedVoice = totalScenes - pendingVoiceScenes.length;
-      const totalCombinedUnits = totalScenes * 2;
+      let completedVoice = isNoVoice ? 0 : totalScenes - pendingVoiceScenes.length;
+      const totalCombinedUnits = isNoVoice ? totalScenes : totalScenes * 2;
       const pendingCombinedTotal = pendingVisualScenes.length + pendingVoiceScenes.length;
       let combinedRunFinished = 0;
       const parallelStartMs = Date.now();
@@ -2111,7 +2224,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         projectId,
         jobId,
         'visuals',
-        'pipeline.step_visuals_and_voice',
+        isNoVoice ? 'pipeline.step_visuals' : 'pipeline.step_visuals_and_voice',
         'running',
         computeParallelProgressPct(),
         null,
@@ -2150,7 +2263,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
                   const { result, queueWaitMs } = await globalAiLimiter.run(
                     'image',
                     async () => {
-                      return await generateVisualImage({
+                      return await callGenerateVisualImage({
                         prompt: sc.image_prompt,
                         kind: 'scene_image',
                         aspectRatio,
@@ -2259,6 +2372,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       >();
 
       const runVoiceoverPhase = async () => {
+        if (isNoVoice || pendingVoiceScenes.length === 0) return;
         const voiceWorkerCap = Math.max(12, getVoiceConcurrency() * 2);
         await mapWithConcurrency(
           pendingVoiceScenes,
@@ -2388,9 +2502,9 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
                         'voice',
                         async () => {
                           const ttsStart = Date.now();
-                          const out = await synthesizeSceneVoiceWav({
+                          const out = await callSynthesizeSceneVoiceWav({
                             text: textToSynthesize,
-                            prebuiltVoiceName: voice.prebuilt_gemini_voice,
+                            prebuiltVoiceName: effectiveVoice.prebuilt_gemini_voice,
                             narratorStyle: stylePrompt,
                             voiceSpeed: project.voice_speed,
                             maxRetries: 0,
@@ -2485,9 +2599,9 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
                     'voice',
                     async () => {
                       const ttsStart = Date.now();
-                      const out = await synthesizeSceneVoiceWav({
+                      const out = await callSynthesizeSceneVoiceWav({
                         text: sc.narration_text,
-                        prebuiltVoiceName: voice.prebuilt_gemini_voice,
+                        prebuiltVoiceName: effectiveVoice.prebuilt_gemini_voice,
                         narratorStyle: stylePrompt,
                         voiceSpeed: project.voice_speed,
                         maxRetries: 0,
@@ -2636,7 +2750,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       }
       if (!isProjectStillActive(projectId)) return;
 
-      if (!isCustomNarration && project.length_tier < SHORT_REEL_PAUSES_THRESHOLD_S) {
+      if (!isCustomNarration && !isNoVoice && project.length_tier < SHORT_REEL_PAUSES_THRESHOLD_S) {
         const preTrimScenes = db
           .prepare(
             'SELECT id, duration_ms, pause_after_ms FROM scenes WHERE project_id = ? ORDER BY idx ASC',
@@ -2677,8 +2791,10 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
           features_character: number;
         }>;
 
-      const failedVoiceRows = finalScenes.filter((s) => !s.audio_url || s.voice_status !== 'ready');
-      if (failedVoiceRows.length === finalScenes.length) {
+      const failedVoiceRows = isNoVoice
+        ? []
+        : finalScenes.filter((s) => !s.audio_url || s.voice_status !== 'ready');
+      if (!isNoVoice && failedVoiceRows.length === finalScenes.length) {
         const classified = classifyGeminiError(lastTtsError, 'tts');
         const errKey =
           classified.code === 'AI_NOT_CONFIGURED'
@@ -2700,6 +2816,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
       const maxLipSyncClipSec = getLipSyncMaxClipSeconds();
       const selectedLipSyncModel = normalizeLipSyncModelId(project.lipsync_model);
       const talkingCharacterActive =
+        !isNoVoice &&
         Boolean(project.talking_character_enabled) &&
         Boolean(project.lipsync_consent_confirmed) &&
         projectCharacters.length > 0 &&
@@ -3030,8 +3147,10 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         characterMode,
         keyScenesShare,
         styleMultiplier: style.image_cost_multiplier,
-        voiceTier: voice.tier,
+        voiceTier: effectiveVoice.tier,
         userSuppliedVoice: isCustomNarration,
+        noVoice: isNoVoice,
+        narrationSource,
         userSuppliedMusic: undefined,
         referenceCount: refData.referenceCount,
         talkingCharacterEnabled: talkingCharacterActive,
@@ -3066,7 +3185,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
         .reduce((acc, s) => acc + Math.max(0, (s.duration_ms - s.pause_after_ms) / 1000), 0);
 
       let voiceRefund = 0;
-      if (!isCustomNarration) {
+      if (!isCustomNarration && !isNoVoice) {
         if (usingElevenV3) {
           const deliveredVoiceScenes = settledScenes.filter(
             (s) => Boolean(s.audio_url) && s.voice_status === 'ready',
@@ -3117,7 +3236,7 @@ export async function runGenerateReelJob(projectId: string, jobId: string) {
           }
         } else {
           const voiceRate =
-            voice.tier === 'premium'
+            effectiveVoice.tier === 'premium'
               ? (prices.voice_premium_per_sec ?? 1.2)
               : (prices.voice_standard_per_sec ?? 0.3);
           const actualVoiceCredits =
@@ -3343,6 +3462,7 @@ export async function regenerateSingleScene(params: {
         voice_id: string;
         voice_provider?: string | null;
         premium_voice_id?: string | null;
+        narration_source?: string | null;
         voice_speed: number;
         aspect_ratio?: string | null;
         references_json?: string | null;
@@ -3370,6 +3490,10 @@ export async function regenerateSingleScene(params: {
     return { ok: false, errorKey: 'pipeline.errorGeneric' };
   }
 
+  if (params.regenerateVoice && project.narration_source === 'none') {
+    return { ok: false, errorKey: 'reel.noVoiceAddFirst' };
+  }
+
   const nextNarration = (params.narrationText?.trim() || scene.narration_text).slice(0, 500);
   if (!nextNarration) {
     return { ok: false, errorKey: 'pipeline.errorGeneric' };
@@ -3383,14 +3507,16 @@ export async function regenerateSingleScene(params: {
         image_cost_multiplier: number;
       }
     | undefined;
-  const voice = db.prepare('SELECT * FROM voices WHERE id = ?').get(project.voice_id) as
-    | {
-        tier: VoiceTier;
-        prebuilt_gemini_voice: string;
-      }
-    | undefined;
+  const voice = project.voice_id
+    ? (db.prepare('SELECT * FROM voices WHERE id = ?').get(project.voice_id) as
+        | {
+            tier: VoiceTier;
+            prebuilt_gemini_voice: string;
+          }
+        | undefined)
+    : undefined;
 
-  if (!style || !voice) {
+  if (!style || (params.regenerateVoice && !voice)) {
     return { ok: false, errorKey: 'pipeline.errorGeneric' };
   }
 
@@ -3433,7 +3559,7 @@ export async function regenerateSingleScene(params: {
         ),
       );
       const rate =
-        voice.tier === 'premium'
+        voice?.tier === 'premium'
           ? (prices.voice_premium_per_sec ?? 1.2)
           : (prices.voice_standard_per_sec ?? 0.3);
       quotedVoiceCost = Math.max(1, Math.ceil(estVoiceSec * rate));
@@ -3538,7 +3664,7 @@ export async function regenerateSingleScene(params: {
           console.warn('[pipeline] regen Eleven v3 failed, falling back to Gemini:', elevenErr);
           const { wavBuffer, durationMs, characters } = await synthesizeSceneVoiceWav({
             text: nextNarration,
-            prebuiltVoiceName: voice.prebuilt_gemini_voice,
+            prebuiltVoiceName: voice?.prebuilt_gemini_voice ?? 'Kore',
             narratorStyle: 'Clear, natural storyteller',
             voiceSpeed: project.voice_speed,
           });
@@ -3597,7 +3723,7 @@ export async function regenerateSingleScene(params: {
       } else {
         const { wavBuffer, durationMs, characters } = await synthesizeSceneVoiceWav({
           text: nextNarration,
-          prebuiltVoiceName: voice.prebuilt_gemini_voice,
+          prebuiltVoiceName: voice?.prebuilt_gemini_voice ?? 'Kore',
           narratorStyle: 'Clear, natural storyteller',
           voiceSpeed: project.voice_speed,
         });
@@ -3957,4 +4083,648 @@ export async function regenerateSceneLipSync(params: {
       refunded: cost,
     };
   }
+}
+
+export interface AddVoiceQuoteResult {
+  ok: true;
+  voiceCredits: number;
+  renderCredits: number;
+  totalCredits: number;
+  sceneCount: number;
+  estimatedDurationSec: number;
+  estimatedCharacters: number;
+  voiceProvider: VoiceProvider;
+  voiceId: string;
+  premiumVoiceId: string | null;
+}
+
+export type AddVoiceQuoteFailure = {
+  ok: false;
+  httpStatus: number;
+  errorKey: string;
+  upgradeReason?: 'premium_voice';
+};
+
+export interface AddVoiceDeps {
+  synthesizeGemini?: typeof synthesizeSceneVoiceWav;
+  synthesizeElevenV3?: typeof defaultElevenV3VoiceProvider.synthesize;
+  saveAudio?: typeof saveGeneratedAudioToStorage;
+  enqueueRender?: (projectId: string, jobId: string) => void;
+}
+
+export function quoteAddVoiceForProject(params: {
+  projectId: string;
+  userId: string;
+  voiceId?: string | null;
+  voiceProvider?: VoiceProvider;
+  premiumVoiceId?: string | null;
+  renderAfter?: boolean;
+}): AddVoiceQuoteResult | AddVoiceQuoteFailure {
+  const project = db
+    .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
+    .get(params.projectId, params.userId) as
+    | {
+        id: string;
+        user_id: string;
+        project_kind?: string | null;
+        status: string;
+        narration_source?: string | null;
+        reel_language?: string | null;
+        length_tier: number;
+      }
+    | undefined;
+
+  if (!project) {
+    return { ok: false, httpStatus: 404, errorKey: 'reel.projectNotFound' };
+  }
+  if (project.project_kind && project.project_kind !== 'reel') {
+    return { ok: false, httpStatus: 400, errorKey: 'reel.actionError' };
+  }
+  if (project.narration_source !== 'none') {
+    return { ok: false, httpStatus: 409, errorKey: 'reel.addVoiceAlreadyHasVoice' };
+  }
+  if (project.status !== 'ready' || hasActiveJobForProject(project.id)) {
+    return { ok: false, httpStatus: 409, errorKey: 'reel.actionError' };
+  }
+
+  const scenes = db
+    .prepare('SELECT id, idx, narration_text, duration_ms, pause_after_ms FROM scenes WHERE project_id = ? ORDER BY idx ASC')
+    .all(project.id) as Array<{
+    id: string;
+    idx: number;
+    narration_text: string;
+    duration_ms: number;
+    pause_after_ms: number;
+  }>;
+  if (scenes.length === 0) {
+    return { ok: false, httpStatus: 400, errorKey: 'reel.loadError' };
+  }
+
+  const bal = getUserCreditBalance(params.userId);
+  const onlyFree = bal.plan_credits === 0 && bal.topup_credits === 0 && bal.free_credits > 0;
+  const accountTier = getAccountTier(bal);
+  const isPaidAccount = accountTier === 'paid' && !onlyFree;
+
+  const requestedProvider: VoiceProvider =
+    params.voiceProvider === 'eleven_v3' ? 'eleven_v3' : 'gemini';
+  let resolvedStandardVoice = params.voiceId ? getActiveVoiceById(params.voiceId) : undefined;
+  let resolvedPremiumVoice: ReturnType<typeof getPremiumVoiceById> = undefined;
+
+  if (requestedProvider === 'eleven_v3') {
+    if (!isPremiumVoiceEnabled()) {
+      return { ok: false, httpStatus: 400, errorKey: 'wizard.premiumVoiceDisabled' };
+    }
+    if (!isPaidAccount) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        errorKey: 'wizard.submitErrorFreeVoice',
+        upgradeReason: 'premium_voice',
+      };
+    }
+    resolvedPremiumVoice = params.premiumVoiceId
+      ? getPremiumVoiceById(params.premiumVoiceId)
+      : undefined;
+    if (!resolvedPremiumVoice || !resolvedPremiumVoice.enabled) {
+      return { ok: false, httpStatus: 400, errorKey: 'wizard.submitErrorVoiceInactive' };
+    }
+    if (!resolvedStandardVoice) {
+      resolvedStandardVoice =
+        (db
+          .prepare(
+            "SELECT * FROM voices WHERE active = 1 AND tier = 'standard' AND language = ? ORDER BY rowid ASC LIMIT 1",
+          )
+          .get(resolvedPremiumVoice.language_code) as typeof resolvedStandardVoice) ??
+        (db
+          .prepare("SELECT * FROM voices WHERE active = 1 AND tier = 'standard' ORDER BY rowid ASC LIMIT 1")
+          .get() as typeof resolvedStandardVoice) ??
+        (db.prepare('SELECT * FROM voices WHERE active = 1 ORDER BY rowid ASC LIMIT 1').get() as typeof resolvedStandardVoice);
+    }
+  } else {
+    if (!resolvedStandardVoice) {
+      resolvedStandardVoice =
+        (db
+          .prepare(
+            "SELECT * FROM voices WHERE active = 1 AND tier = 'standard' AND language = ? ORDER BY rowid ASC LIMIT 1",
+          )
+          .get(project.reel_language || 'en') as typeof resolvedStandardVoice) ??
+        (db
+          .prepare("SELECT * FROM voices WHERE active = 1 AND tier = 'standard' ORDER BY rowid ASC LIMIT 1")
+          .get() as typeof resolvedStandardVoice);
+    }
+    if (!resolvedStandardVoice) {
+      return { ok: false, httpStatus: 400, errorKey: 'wizard.submitErrorVoiceInactive' };
+    }
+    if (onlyFree && resolvedStandardVoice.tier === 'premium') {
+      return {
+        ok: false,
+        httpStatus: 403,
+        errorKey: 'wizard.submitErrorFreeVoice',
+        upgradeReason: 'premium_voice',
+      };
+    }
+  }
+
+  if (!resolvedStandardVoice) {
+    return { ok: false, httpStatus: 400, errorKey: 'wizard.submitErrorVoiceInactive' };
+  }
+
+  const prices = getPriceMap();
+  const pricingSettings = getVideoPricingSettings();
+  const totalEstimatedSec = Math.max(
+    1,
+    Math.round(
+      scenes.reduce((sum, s) => sum + Math.max(1500, Number(s.duration_ms || 3500)), 0) / 1000,
+    ),
+  );
+  const totalEstimatedChars = scenes.reduce(
+    (sum, s) => sum + Math.max(1, (s.narration_text || '').trim().length),
+    0,
+  );
+
+  let voiceCredits = 0;
+  if (requestedProvider === 'eleven_v3') {
+    voiceCredits = calculateElevenV3Credits({
+      characters: totalEstimatedChars,
+      settings: pricingSettings,
+    }).credits;
+  } else {
+    const rate =
+      resolvedStandardVoice.tier === 'premium'
+        ? (prices.voice_premium_per_sec ?? 1.2)
+        : (prices.voice_standard_per_sec ?? 0.3);
+    voiceCredits = Math.max(1, Math.round(totalEstimatedSec * rate));
+  }
+
+  const renderCredits =
+    params.renderAfter === false
+      ? 0
+      : getRenderCreditCost(Number(project.length_tier || totalEstimatedSec || 60), prices);
+
+  return {
+    ok: true,
+    voiceCredits,
+    renderCredits,
+    totalCredits: voiceCredits + renderCredits,
+    sceneCount: scenes.length,
+    estimatedDurationSec: totalEstimatedSec,
+    estimatedCharacters: totalEstimatedChars,
+    voiceProvider: requestedProvider,
+    voiceId: resolvedStandardVoice.id,
+    premiumVoiceId: resolvedPremiumVoice ? resolvedPremiumVoice.id : null,
+  };
+}
+
+export async function addVoiceToProject(
+  params: {
+    projectId: string;
+    userId: string;
+    voiceId?: string | null;
+    voiceProvider?: VoiceProvider;
+    premiumVoiceId?: string | null;
+    voiceSpeed?: number;
+    enableCaptions?: boolean;
+    renderAfter?: boolean;
+  },
+  deps?: AddVoiceDeps,
+): Promise<
+  | {
+      ok: true;
+      voiceCreditsCharged: number;
+      voiceCreditsRefunded: number;
+      renderCredits: number;
+      renderJobId: string | null;
+      succeededScenes: number;
+      failedScenes: number;
+      totalDurationMs: number;
+      balance: ReturnType<typeof getUserCreditBalance>;
+    }
+  | {
+      ok: false;
+      httpStatus: number;
+      errorKey: string;
+      upgradeReason?: 'premium_voice' | 'insufficient_credits';
+      needed?: number;
+      available?: number;
+      refundedCredits?: number;
+    }
+> {
+  const quote = quoteAddVoiceForProject({
+    projectId: params.projectId,
+    userId: params.userId,
+    voiceId: params.voiceId,
+    voiceProvider: params.voiceProvider,
+    premiumVoiceId: params.premiumVoiceId,
+    renderAfter: params.renderAfter,
+  });
+
+  if (!quote.ok) {
+    return quote;
+  }
+
+  const bal = getUserCreditBalance(params.userId);
+  if (bal.total < quote.totalCredits) {
+    return {
+      ok: false,
+      httpStatus: 402,
+      errorKey: 'wizard.insufficientTitle',
+      upgradeReason: 'insufficient_credits',
+      needed: quote.totalCredits,
+      available: bal.total,
+    };
+  }
+
+  const ttsJobId = `add_voice_${crypto.randomUUID()}`;
+  const reserveRes = reserveCredits(params.userId, quote.voiceCredits, params.projectId, ttsJobId);
+  if (!reserveRes.ok) {
+    return {
+      ok: false,
+      httpStatus: 402,
+      errorKey: 'wizard.insufficientTitle',
+      upgradeReason: 'insufficient_credits',
+      needed: quote.totalCredits,
+      available: reserveRes.available,
+    };
+  }
+
+  const project = db
+    .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
+    .get(params.projectId, params.userId) as
+    | {
+        id: string;
+        user_id: string;
+        sub_niche_id?: string | null;
+        niche_id?: string | null;
+        custom_niche_json?: string | null;
+        reel_language?: string | null;
+        length_tier: number;
+        credits_final?: number | null;
+        captions_enabled?: number | null;
+      }
+    | undefined;
+  if (!project) {
+    refundCreditsToOriginalLots({
+      userId: params.userId,
+      amount: quote.voiceCredits,
+      projectId: params.projectId,
+      jobId: ttsJobId,
+      meta: { reason: 'add_voice_project_missing' },
+    });
+    return { ok: false, httpStatus: 404, errorKey: 'reel.projectNotFound', refundedCredits: quote.voiceCredits };
+  }
+
+  const standardVoice = getActiveVoiceById(quote.voiceId);
+  const premiumVoice = quote.premiumVoiceId ? getPremiumVoiceById(quote.premiumVoiceId) : undefined;
+  const usingElevenV3 = quote.voiceProvider === 'eleven_v3' && Boolean(premiumVoice);
+  const safeSpeed = Math.min(1.15, Math.max(0.85, Number(params.voiceSpeed ?? 1.0) || 1.0));
+
+  const { recipe } = resolveRecipeForProject(project);
+  const narratorStyle = recipe?.narrator?.tone || 'Clear, natural storyteller';
+
+  const scenes = db
+    .prepare(
+      'SELECT id, idx, narration_text, delivery_tags_json, pause_after_ms, duration_ms FROM scenes WHERE project_id = ? ORDER BY idx ASC',
+    )
+    .all(params.projectId) as Array<{
+    id: string;
+    idx: number;
+    narration_text: string;
+    delivery_tags_json: string;
+    pause_after_ms: number;
+    duration_ms: number;
+  }>;
+
+  const callGeminiTts = deps?.synthesizeGemini ?? synthesizeSceneVoiceWav;
+  const callElevenTts =
+    deps?.synthesizeElevenV3 ?? ((args) => defaultElevenV3VoiceProvider.synthesize(args));
+  const callSaveAudio = deps?.saveAudio ?? saveGeneratedAudioToStorage;
+  const callEnqueueRender =
+    deps?.enqueueRender ??
+    ((pid: string, rjId: string) => {
+      setImmediate(() => {
+        void runRenderVideoJob(pid, rjId);
+      });
+    });
+
+  const prices = getPriceMap();
+  const pricingSettings = getVideoPricingSettings();
+  const speechRate =
+    standardVoice?.tier === 'premium'
+      ? (prices.voice_premium_per_sec ?? 1.2)
+      : (prices.voice_standard_per_sec ?? 0.3);
+
+  interface SceneSynthOutcome {
+    sceneId: string;
+    ok: boolean;
+    audioRef?: string;
+    wordTimings?: WordTimestamp[] | null;
+    speechDurationMs: number;
+    totalDurationMs: number;
+    charactersBilled: number;
+    usedFallback: boolean;
+    voiceFallbackFrom: string | null;
+    errorKey?: string;
+  }
+
+  const outcomes: SceneSynthOutcome[] = [];
+  for (const sc of scenes) {
+    const cleanText = (sc.narration_text || '').trim();
+    if (!cleanText) {
+      outcomes.push({
+        sceneId: sc.id,
+        ok: false,
+        speechDurationMs: 0,
+        totalDurationMs: sc.duration_ms,
+        charactersBilled: 0,
+        usedFallback: false,
+        voiceFallbackFrom: null,
+        errorKey: 'pipeline.errorTtsFailed',
+      });
+      continue;
+    }
+
+    let tags: string[] = [];
+    try {
+      tags = JSON.parse(sc.delivery_tags_json || '[]') as string[];
+    } catch {
+      tags = [];
+    }
+    const stylePrompt = `${narratorStyle}. ${tags.join(' ')}`.trim();
+
+    try {
+      if (usingElevenV3 && premiumVoice) {
+        try {
+          const synth = await callElevenTts({
+            text: cleanText,
+            providerVoiceId: premiumVoice.fal_voice,
+            languageCode: premiumVoice.language_code,
+            speed: safeSpeed,
+          });
+          const audioRef = await callSaveAudio(
+            `projects/${params.projectId}/voice_${sc.id}_${Date.now()}.wav`,
+            synth.wavBuffer,
+          );
+          const totalDurationMs = synth.durationMs + sc.pause_after_ms;
+          outcomes.push({
+            sceneId: sc.id,
+            ok: true,
+            audioRef,
+            wordTimings: synth.wordTimings ?? null,
+            speechDurationMs: synth.durationMs,
+            totalDurationMs,
+            charactersBilled: synth.charactersBilled,
+            usedFallback: false,
+            voiceFallbackFrom: null,
+          });
+          continue;
+        } catch (elevenErr) {
+          if (!standardVoice) throw elevenErr;
+          const fallback = await callGeminiTts({
+            text: cleanText,
+            prebuiltVoiceName: standardVoice.prebuilt_gemini_voice,
+            narratorStyle: stylePrompt,
+            voiceSpeed: safeSpeed,
+          });
+          const audioRef = await callSaveAudio(
+            `projects/${params.projectId}/voice_${sc.id}_${Date.now()}.wav`,
+            fallback.wavBuffer,
+          );
+          const totalDurationMs = fallback.durationMs + sc.pause_after_ms;
+          outcomes.push({
+            sceneId: sc.id,
+            ok: true,
+            audioRef,
+            wordTimings: null,
+            speechDurationMs: fallback.durationMs,
+            totalDurationMs,
+            charactersBilled: fallback.characters,
+            usedFallback: true,
+            voiceFallbackFrom: premiumVoice.id,
+          });
+          continue;
+        }
+      }
+
+      if (!standardVoice) {
+        throw new Error('NO_STANDARD_VOICE');
+      }
+      const synth = await callGeminiTts({
+        text: cleanText,
+        prebuiltVoiceName: standardVoice.prebuilt_gemini_voice,
+        narratorStyle: stylePrompt,
+        voiceSpeed: safeSpeed,
+      });
+      const audioRef = await callSaveAudio(
+        `projects/${params.projectId}/voice_${sc.id}_${Date.now()}.wav`,
+        synth.wavBuffer,
+      );
+      const totalDurationMs = synth.durationMs + sc.pause_after_ms;
+      outcomes.push({
+        sceneId: sc.id,
+        ok: true,
+        audioRef,
+        wordTimings: null,
+        speechDurationMs: synth.durationMs,
+        totalDurationMs,
+        charactersBilled: synth.characters,
+        usedFallback: false,
+        voiceFallbackFrom: null,
+      });
+    } catch (err) {
+      const classified = classifyGeminiError(err, 'tts');
+      outcomes.push({
+        sceneId: sc.id,
+        ok: false,
+        speechDurationMs: 0,
+        totalDurationMs: sc.duration_ms,
+        charactersBilled: 0,
+        usedFallback: false,
+        voiceFallbackFrom: null,
+        errorKey: classified.errorKey,
+      });
+    }
+  }
+
+  const succeeded = outcomes.filter((o) => o.ok && o.audioRef);
+  const failed = outcomes.filter((o) => !o.ok || !o.audioRef);
+
+  if (succeeded.length === 0) {
+    refundCreditsToOriginalLots({
+      userId: params.userId,
+      amount: quote.voiceCredits,
+      projectId: params.projectId,
+      jobId: ttsJobId,
+      meta: { reason: 'add_voice_all_scenes_failed' },
+    });
+    return {
+      ok: false,
+      httpStatus: 502,
+      errorKey: failed[0]?.errorKey || 'pipeline.errorTtsFailed',
+      refundedCredits: quote.voiceCredits,
+    };
+  }
+
+  // Calculate delivered TTS credits & refund any failed scenes or under-estimated duration
+  let deliveredCredits = 0;
+  if (usingElevenV3) {
+    const elevenDeliveredChars = succeeded
+      .filter((s) => !s.usedFallback)
+      .reduce((sum, s) => sum + Math.max(0, s.charactersBilled), 0);
+    const elevenCredits =
+      elevenDeliveredChars > 0
+        ? calculateElevenV3Credits({ characters: elevenDeliveredChars, settings: pricingSettings }).credits
+        : 0;
+    const fallbackDeliveredSec = succeeded
+      .filter((s) => s.usedFallback)
+      .reduce((sum, s) => sum + Math.max(0.5, s.speechDurationMs / 1000), 0);
+    const fallbackCredits =
+      fallbackDeliveredSec > 0
+        ? Math.ceil(fallbackDeliveredSec * (prices.voice_standard_per_sec ?? 0.3))
+        : 0;
+    deliveredCredits = Math.min(quote.voiceCredits, elevenCredits + fallbackCredits);
+  } else {
+    const deliveredSpeechSec = succeeded.reduce(
+      (sum, s) => sum + Math.max(0.5, s.speechDurationMs / 1000),
+      0,
+    );
+    const proportionalCap = Math.round(quote.voiceCredits * (succeeded.length / Math.max(1, scenes.length)));
+    deliveredCredits = Math.min(
+      quote.voiceCredits,
+      Math.max(1, Math.min(proportionalCap, Math.ceil(deliveredSpeechSec * speechRate))),
+    );
+  }
+
+  const ttsRefund = Math.max(0, quote.voiceCredits - deliveredCredits);
+  const netTtsCharged = quote.voiceCredits - ttsRefund;
+
+  let totalDurationMs = 0;
+  let renderJobId: string | null = null;
+  let renderReserved = 0;
+  const now = new Date().toISOString();
+
+  const applyTx = db.transaction(() => {
+    if (ttsRefund > 0) {
+      refundCreditsToOriginalLots({
+        userId: params.userId,
+        amount: ttsRefund,
+        projectId: params.projectId,
+        jobId: ttsJobId,
+        meta: {
+          reason: failed.length > 0 ? 'add_voice_partial_failure_refund' : 'add_voice_duration_refund',
+          succeeded_scenes: succeeded.length,
+          failed_scenes: failed.length,
+        },
+      });
+    }
+
+    const updateOkScene = db.prepare(
+      `UPDATE scenes
+       SET audio_url = ?,
+           word_timings_json = ?,
+           duration_ms = ?,
+           voice_status = 'ready',
+           voice_outdated = 0,
+           voice_fallback_from = ?,
+           last_error = NULL
+       WHERE id = ?`,
+    );
+    const updateFailScene = db.prepare(
+      "UPDATE scenes SET voice_status = 'failed', voice_outdated = 0, last_error = ? WHERE id = ?",
+    );
+
+    for (const out of outcomes) {
+      if (out.ok && out.audioRef) {
+        updateOkScene.run(
+          out.audioRef,
+          out.wordTimings ? JSON.stringify(out.wordTimings) : null,
+          out.totalDurationMs,
+          out.voiceFallbackFrom,
+          out.sceneId,
+        );
+      } else {
+        updateFailScene.run(out.errorKey || 'pipeline.errorTtsFailed', out.sceneId);
+      }
+      totalDurationMs += out.totalDurationMs;
+    }
+
+    const nextCaptionsEnabled =
+      params.enableCaptions !== undefined
+        ? (params.enableCaptions ? 1 : 0)
+        : (project.captions_enabled ?? 1);
+    const newLengthTier = Math.max(15, Math.round(totalDurationMs / 1000));
+
+    db.prepare(
+      `UPDATE projects
+       SET narration_source = 'ai',
+           voice_id = ?,
+           voice_provider = ?,
+           premium_voice_id = ?,
+           voice_speed = ?,
+           captions_enabled = ?,
+           length_tier = ?,
+           credits_final = COALESCE(credits_final, 0) + ?,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      quote.voiceId,
+      usingElevenV3 ? 'eleven_v3' : 'gemini',
+      usingElevenV3 && premiumVoice ? premiumVoice.id : null,
+      safeSpeed,
+      nextCaptionsEnabled,
+      newLengthTier,
+      netTtsCharged,
+      now,
+      params.projectId,
+    );
+
+    if (params.renderAfter !== false && !hasActiveJobForProject(params.projectId, 'render_video')) {
+      const candidateJobId = crypto.randomUUID();
+      if (quote.renderCredits > 0) {
+        const rRes = reserveCredits(
+          params.userId,
+          quote.renderCredits,
+          params.projectId,
+          candidateJobId,
+        );
+        if (rRes.ok) {
+          renderReserved = quote.renderCredits;
+          renderJobId = candidateJobId;
+        }
+      } else {
+        renderJobId = candidateJobId;
+      }
+
+      if (renderJobId) {
+        db.prepare(
+          `INSERT INTO jobs (id, project_id, kind, type, status, current_step, message_key, progress_pct, progress, completed_units, total_units, eta_seconds, meta_json, attempts, created_at, updated_at)
+           VALUES (?, ?, 'render_video', 'render_video', 'queued', 'render_prep', 'reel.renderStepSegments', 2, 2, 0, ?, NULL, ?, 1, ?, ?)`,
+        ).run(
+          renderJobId,
+          params.projectId,
+          scenes.length,
+          JSON.stringify({ credits_reserved: renderReserved, trigger: 'add_voice' }),
+          now,
+          now,
+        );
+      }
+    }
+  });
+
+  applyTx();
+
+  if (renderJobId) {
+    callEnqueueRender(params.projectId, renderJobId);
+  }
+
+  return {
+    ok: true,
+    voiceCreditsCharged: netTtsCharged,
+    voiceCreditsRefunded: ttsRefund,
+    renderCredits: renderReserved,
+    renderJobId,
+    succeededScenes: succeeded.length,
+    failedScenes: failed.length,
+    totalDurationMs,
+    balance: getUserCreditBalance(params.userId),
+  };
 }

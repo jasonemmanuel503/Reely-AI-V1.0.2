@@ -4,6 +4,7 @@ import type {
   CharacterConsistencyMode,
   CreditQuote,
   LengthTier,
+  NarrationSource,
   QuoteLineItem,
   VisualDensity,
   VoiceTier,
@@ -397,6 +398,8 @@ export interface QuoteInput {
   voiceTier: VoiceTier;
   userSuppliedImages?: boolean;
   userSuppliedVoice?: boolean;
+  noVoice?: boolean;
+  narrationSource?: NarrationSource;
   userSuppliedMusic?: boolean;
   referenceCount?: number;
   talkingCharacterEnabled?: boolean;
@@ -458,21 +461,23 @@ export function calculateCreditQuote(input: QuoteInput): CreditQuote {
       );
   const standardImages = Math.max(0, images - characterImages);
 
+  const isNoVoice = Boolean(input.noVoice) || input.narrationSource === 'none';
+  const isCustomVoice = !isNoVoice && (Boolean(input.userSuppliedVoice) || input.narrationSource === 'custom');
+
   const voiceRate =
     input.voiceTier === 'premium'
       ? prices.voice_premium_per_sec
       : prices.voice_standard_per_sec;
-  const voice = input.userSuppliedVoice
-    ? 0
-    : Math.round(durationSeconds * voiceRate);
-  const transcriptionMinutes = input.userSuppliedVoice
+  const voice =
+    isNoVoice || isCustomVoice ? 0 : Math.round(durationSeconds * voiceRate);
+  const transcriptionMinutes = isCustomVoice
     ? Math.max(1, Math.ceil(durationSeconds / 60))
     : 0;
   const transcriptionRate =
     prices.narration_transcription_per_minute ??
     DEFAULT_PRICE_TABLE.narration_transcription_per_minute ??
     0;
-  const transcription = input.userSuppliedVoice
+  const transcription = isCustomVoice
     ? Math.round(transcriptionMinutes * transcriptionRate)
     : 0;
 
@@ -492,7 +497,8 @@ export function calculateCreditQuote(input: QuoteInput): CreditQuote {
   const referenceRate = prices.reference_analysis_per_file ?? 0;
   const referenceAnalysis = Math.round(referenceCount * referenceRate);
 
-  const talkingEnabled = Boolean(input.talkingCharacterEnabled) && characterSceneCount > 0;
+  const talkingEnabled =
+    !isNoVoice && Boolean(input.talkingCharacterEnabled) && characterSceneCount > 0;
   const resolvedLipSyncModel = talkingEnabled ? normalizeLipSyncModelId(input.lipsyncModel) : null;
   const lipSyncCapSec = clampLipSyncMaxSeconds(input.lipsyncMaxClipSeconds);
   const avgSceneSpeechSeconds =
@@ -560,7 +566,16 @@ export function calculateCreditQuote(input: QuoteInput): CreditQuote {
     });
   }
 
-  if (input.userSuppliedVoice) {
+  if (isNoVoice) {
+    lines.push({
+      key: 'voice_none',
+      label: 'No narrator voice',
+      unit: 'sec',
+      quantity: durationSeconds,
+      unit_credits: 0,
+      credits: 0,
+    });
+  } else if (isCustomVoice) {
     lines.push({
       key: 'narration_transcription_per_minute',
       label: 'Custom narration transcription',

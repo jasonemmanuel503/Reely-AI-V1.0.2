@@ -39,6 +39,7 @@ interface ReelPlayerProps {
   title: string;
   scenes: SceneItem[];
   captionPreset: CaptionPreset;
+  captionsEnabled?: boolean;
   aspectRatio?: AspectRatio;
   musicAudioUrl?: string | null;
   isFreeWatermarked?: boolean;
@@ -63,6 +64,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
   title,
   scenes,
   captionPreset,
+  captionsEnabled = true,
   aspectRatio = '9:16',
   musicAudioUrl,
   isFreeWatermarked = false,
@@ -351,7 +353,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    if (!activeEntry?.scene.narration_text) return;
+    if (!captionsEnabled || !activeEntry?.scene.narration_text) return;
     drawCaptionOnCanvas(ctx, {
       width: canvas.width,
       height: canvas.height,
@@ -363,6 +365,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
       durationMs: activeEntry.scene.duration_ms,
     });
   }, [
+    captionsEnabled,
     activeEntry?.scene.narration_text,
     activeEntry?.scene.caption_preset,
     activeEntry?.scene.word_timings,
@@ -470,6 +473,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
         title,
         scenes: scenesWithEffects,
         captionPreset,
+        captionsEnabled,
         aspectRatio,
         musicUrl: musicAudioUrl,
         musicVolume: muted ? 0 : musicVolume,

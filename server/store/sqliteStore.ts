@@ -81,7 +81,13 @@ export async function hydrateSceneRow(row: any): Promise<SceneItem> {
         : 0,
     sfx_error: row.sfx_error ? String(row.sfx_error) : null,
     image_error: row.status === 'failed' || (!row.image_url && row.status !== 'pending' && row.status !== 'stopped'),
-    voice_error: row.voice_status === 'failed' || (!row.audio_url && row.voice_status !== 'stopped' && row.status !== 'pending'),
+    voice_error:
+      row.voice_status === 'failed' ||
+      (!row.audio_url &&
+        row.voice_status !== 'stopped' &&
+        row.voice_status !== 'none' &&
+        row.voice_status !== 'off' &&
+        row.status !== 'pending'),
     noise_enabled:
       row.noise_enabled === undefined || row.noise_enabled === null
         ? true
@@ -246,7 +252,12 @@ export async function hydrateProjectSummary(row: any) {
     voice_provider: row.voice_provider === 'eleven_v3' ? 'eleven_v3' : 'gemini',
     character_ids: characterIds,
     character_mode: characterMode,
-    narration_source: row.narration_source === 'custom' ? 'custom' : 'ai',
+    narration_source:
+      row.narration_source === 'custom'
+        ? 'custom'
+        : row.narration_source === 'none'
+          ? 'none'
+          : 'ai',
     narration_upload_id: row.narration_upload_id || null,
     narration_audio_url: narrationAudioUrl || null,
     narration_duration_ms: Number(row.narration_duration_ms || 0),

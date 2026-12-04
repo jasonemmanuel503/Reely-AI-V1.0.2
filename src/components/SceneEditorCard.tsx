@@ -55,6 +55,7 @@ import {
   type LipSyncModelId,
   type LipSyncSceneStatus,
   type MotionPreset,
+  type NarrationSource,
   type SceneItem,
   type TransitionPreset,
 } from '../shared/types.ts';
@@ -561,6 +562,7 @@ export interface SceneCardProps {
   draft?: SceneDraft;
   aspectRatio: AspectRatio;
   projectCaptionPreset?: CaptionPreset;
+  narrationSource?: NarrationSource;
   effects: SceneEffectValues;
   visualCost: number;
   voiceCost: number;
@@ -606,6 +608,7 @@ export const SceneCard = React.memo<SceneCardProps>(
     draft,
     aspectRatio,
     projectCaptionPreset = 'bold_pop',
+    narrationSource = 'ai',
     effects,
     visualCost,
     voiceCost,
@@ -781,7 +784,12 @@ export const SceneCard = React.memo<SceneCardProps>(
                     {t('reel.sceneVoiceFallbackBadge')}
                   </span>
                 )}
-                {scene.voice_outdated && (
+                {narrationSource === 'none' && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#F5F2EC] dark:bg-[#241F1C] text-[#6B6560] dark:text-[#B0A8A2] font-semibold">
+                    {t('reel.sceneNoVoiceBadge')}
+                  </span>
+                )}
+                {narrationSource !== 'none' && scene.voice_outdated && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 font-semibold">
                     <Mic className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>
@@ -927,29 +935,31 @@ export const SceneCard = React.memo<SceneCardProps>(
                   : t('reel.sceneRegenerateVisual', { cost: visualCost })}
               </span>
             </SecondaryButton>
-            <SecondaryButton
-              onClick={() =>
-                onRegenerate(scene.id, {
-                  regenerateVisual: false,
-                  regenerateVoice: true,
-                })
-              }
-              disabled={isRegeneratingVoice}
-              className={`!whitespace-normal text-left ${
-                scene.voice_error || scene.voice_status === 'failed'
-                  ? 'border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60'
-                  : scene.voice_outdated
-                    ? 'border-amber-400 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/60'
-                    : ''
-              }`}
-            >
-              <Mic className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>
-                {scene.voice_error || scene.voice_status === 'failed'
-                  ? t('reel.sceneVoiceRetry')
-                  : t('reel.sceneRegenerateVoice', { cost: voiceCost })}
-              </span>
-            </SecondaryButton>
+            {narrationSource !== 'none' && (
+              <SecondaryButton
+                onClick={() =>
+                  onRegenerate(scene.id, {
+                    regenerateVisual: false,
+                    regenerateVoice: true,
+                  })
+                }
+                disabled={isRegeneratingVoice}
+                className={`!whitespace-normal text-left ${
+                  scene.voice_error || scene.voice_status === 'failed'
+                    ? 'border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60'
+                    : scene.voice_outdated
+                      ? 'border-amber-400 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/60'
+                      : ''
+                }`}
+              >
+                <Mic className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {scene.voice_error || scene.voice_status === 'failed'
+                    ? t('reel.sceneVoiceRetry')
+                    : t('reel.sceneRegenerateVoice', { cost: voiceCost })}
+                </span>
+              </SecondaryButton>
+            )}
           </div>
 
           {onRegenerateLipSync &&
