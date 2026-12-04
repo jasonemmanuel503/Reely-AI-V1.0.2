@@ -33,6 +33,7 @@ import type {
   WizardDraft,
 } from '../shared/types.ts';
 import { EmptyState, PrimaryButton, SecondaryButton } from './ui/Primitives.tsx';
+import { StyleCoverPreview } from './ui/StyleCoverPreview.tsx';
 
 export const HomeView: React.FC<{
   user: UserProfile;
@@ -217,6 +218,10 @@ export const HomeView: React.FC<{
                       <img
                         src={proj.thumbnail_url}
                         alt={proj.title}
+                        width={96}
+                        height={128}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
@@ -273,6 +278,10 @@ export const HomeView: React.FC<{
                       <img
                         src={proj.thumbnail_url}
                         alt={proj.title}
+                        width={96}
+                        height={128}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
@@ -371,13 +380,25 @@ export const HomeView: React.FC<{
                 key={niche.id}
                 type="button"
                 onClick={() => onStartCreate(niche.id)}
-                className="p-4 rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19] hover:bg-[#FFF4EC] dark:hover:bg-[#2A1810] text-left transition-all flex items-center justify-between gap-3 min-h-[60px]"
+                className="p-3 rounded-xl border border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19] hover:bg-[#FFF4EC] dark:hover:bg-[#2A1810] text-left transition-all flex items-center justify-between gap-3 min-h-[68px]"
               >
-                <div className="min-w-0">
-                  <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6] truncate">
-                    {niche.name}
-                  </p>
-                  <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] truncate mt-0.5">{niche.description}</p>
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 rounded-lg overflow-hidden shrink-0 border border-[#EAE7E3] dark:border-[#2D2724]">
+                    <StyleCoverPreview
+                      coverUrl={niche.cover_thumb_url || niche.cover_asset_url}
+                      placeholder={niche.cover_placeholder}
+                      name={niche.name}
+                      slug={niche.slug}
+                      compact
+                      fetchPriority="low"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6] truncate">
+                      {niche.name}
+                    </p>
+                    <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] truncate mt-0.5">{niche.description}</p>
+                  </div>
                 </div>
                 <ArrowRight className="w-4 h-4 text-[#E5540A] dark:text-[#FF8C4C] shrink-0" />
               </button>
@@ -503,6 +524,11 @@ export const HomeView: React.FC<{
                     <img
                       src={char.master_asset_url}
                       alt={char.name}
+                      width={40}
+                      height={40}
+                      loading="lazy"
+                      decoding="async"
+                      fetchPriority="low"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -585,6 +611,10 @@ export const HomeView: React.FC<{
                         <img
                           src={proj.thumbnail_url}
                           alt={proj.title}
+                          width={isLandscape ? 320 : 270}
+                          height={isLandscape ? 180 : 420}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform"
                         />

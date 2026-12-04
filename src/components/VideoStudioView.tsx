@@ -2867,7 +2867,7 @@ export const VideoStudioView: React.FC<{
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {styles.map((st) => {
+              {styles.map((st, idx) => {
                 const active = st.id === styleId;
                 const diffLabel =
                   st.difficulty === 'easy'
@@ -2894,9 +2894,11 @@ export const VideoStudioView: React.FC<{
                   >
                     <div className="aspect-[3/4] w-full bg-[#EAE7E3] dark:bg-[#2D2724] overflow-hidden">
                       <StyleCoverPreview
-                        coverUrl={st.cover_asset_url}
+                        coverUrl={st.cover_thumb_url || st.cover_asset_url}
+                        placeholder={st.cover_placeholder}
                         name={st.name}
                         slug={st.slug}
+                        fetchPriority={idx < 8 ? 'auto' : 'low'}
                       />
                     </div>
                     <div className="p-2.5 bg-white dark:bg-[#171412] space-y-1.5 flex-1 flex flex-col justify-between">

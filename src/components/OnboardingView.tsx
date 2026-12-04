@@ -6,6 +6,7 @@ import { useTheme } from '../lib/theme.ts';
 import type { Language, Niche, UserProfile } from '../shared/types.ts';
 import { BrandMark } from './BrandMark.tsx';
 import { PrimaryButton, SecondaryButton } from './ui/Primitives.tsx';
+import { StyleCoverPreview } from './ui/StyleCoverPreview.tsx';
 
 export const OnboardingView: React.FC<{
   languages: Language[];
@@ -126,24 +127,38 @@ export const OnboardingView: React.FC<{
                 <p className="mt-1 text-sm text-[#6B6560] dark:text-[#B0A8A2]">{t('onboarding.step2Desc')}</p>
               </div>
               <div className="space-y-2.5">
-                {niches.map((niche) => {
+                {niches.map((niche, idx) => {
                   const selected = selectedNiches.includes(niche.id);
                   return (
                     <button
                       key={niche.id}
                       type="button"
                       onClick={() => toggleNiche(niche.id)}
-                      className={`w-full p-4 rounded-xl border flex items-center justify-between gap-3 text-left transition-all min-h-[56px] ${
+                      className={`w-full p-3.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-all min-h-[68px] ${
                         selected
                           ? 'border-[#FF6A1A] bg-[#FFF4EC] dark:bg-[#2A1810]'
                           : 'border-[#EAE7E3] dark:border-[#2D2724] bg-white dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19]'
                       }`}
                     >
-                      <div>
-                        <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
-                          {niche.name}
-                        </p>
-                        <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] mt-0.5">{niche.description}</p>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-12 rounded-lg overflow-hidden shrink-0 border border-[#EAE7E3] dark:border-[#2D2724]">
+                          <StyleCoverPreview
+                            coverUrl={niche.cover_thumb_url || niche.cover_asset_url}
+                            placeholder={niche.cover_placeholder}
+                            name={niche.name}
+                            slug={niche.slug}
+                            compact
+                            fetchPriority={idx < 3 ? 'auto' : 'low'}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                            {niche.name}
+                          </p>
+                          <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2] mt-0.5 line-clamp-2">
+                            {niche.description}
+                          </p>
+                        </div>
                       </div>
                       {selected && (
                         <span className="w-6 h-6 rounded-full bg-[#FF6A1A] text-white flex items-center justify-center shrink-0">

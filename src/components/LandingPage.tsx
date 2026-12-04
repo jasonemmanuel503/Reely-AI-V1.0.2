@@ -23,8 +23,24 @@ interface ShowcaseReel {
 
 interface LandingData {
   showcase: ShowcaseReel[];
-  niches: Array<{ id: string; name: string; description: string }>;
-  styles: Array<{ id: string; slug: string; name: string; difficulty: string; cover_asset_url: string }>;
+  niches: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    cover_asset_url?: string;
+    cover_thumb_url?: string;
+    cover_placeholder?: string;
+  }>;
+  styles: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    difficulty: string;
+    cover_asset_url: string;
+    cover_thumb_url?: string;
+    cover_placeholder?: string;
+  }>;
   plans: Array<{ id: string; code: string; name: string; price_xaf: number; credits: number }>;
   whatsappSupportUrl: string;
 }
@@ -492,10 +508,22 @@ export const LandingPage: React.FC<{
               {(data?.niches ?? []).map((niche) => (
                 <div
                   key={niche.id}
-                  className="p-6 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-2"
+                  className="p-5 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] flex items-start gap-3.5"
                 >
-                  <h3 className="font-display text-base font-semibold text-[#1C1917] dark:text-[#FAF8F6]">{niche.name}</h3>
-                  <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2] leading-relaxed">{niche.description}</p>
+                  <div className="w-14 rounded-lg overflow-hidden shrink-0 border border-[#EAE7E3] dark:border-[#2D2724]">
+                    <StyleCoverPreview
+                      coverUrl={niche.cover_thumb_url || niche.cover_asset_url}
+                      placeholder={niche.cover_placeholder}
+                      name={niche.name}
+                      slug={niche.slug}
+                      compact
+                      fetchPriority="low"
+                    />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <h3 className="font-display text-base font-semibold text-[#1C1917] dark:text-[#FAF8F6]">{niche.name}</h3>
+                    <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2] leading-relaxed">{niche.description}</p>
+                  </div>
                 </div>
               ))}
             </div>
@@ -556,16 +584,18 @@ export const LandingPage: React.FC<{
               {t('landing.stylesHeading')}
             </h2>
             <div className="mt-8 grid grid-cols-2 sm:grid-cols-4 gap-4">
-              {(data?.styles ?? []).map((st) => (
+              {(data?.styles ?? []).map((st, idx) => (
                 <div
                   key={st.id}
                   className="rounded-2xl overflow-hidden border border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#171412]"
                 >
                   <div className="aspect-[3/4] overflow-hidden bg-[#EAE7E3] dark:bg-[#241F1C]">
                     <StyleCoverPreview
-                      coverUrl={st.cover_asset_url}
+                      coverUrl={st.cover_thumb_url || st.cover_asset_url}
+                      placeholder={st.cover_placeholder}
                       name={st.name}
                       slug={st.slug}
+                      fetchPriority={idx < 4 ? 'auto' : 'low'}
                     />
                   </div>
                   <div className="p-3.5">

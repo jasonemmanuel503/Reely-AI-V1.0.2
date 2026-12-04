@@ -1974,18 +1974,30 @@ export const CreateWizard: React.FC<{
                   </span>
                 </div>
 
-                <div className="space-y-1">
-                  <h2 className="font-display text-lg font-bold text-[#1C1917] dark:text-[#FAF8F6]">
-                    {t('wizard.nicheSuggestMatchTitle', { name: matchedCatalogNiche.name })}
-                  </h2>
-                  {matchedCatalogSub && (
-                    <p className="text-xs font-medium text-[#B8420A] dark:text-[#FF8C4C]">
-                      {matchedCatalogSub.name}
+                <div className="flex items-start gap-3">
+                  <div className="w-12 rounded-lg overflow-hidden shrink-0 border border-[#FFB27A] dark:border-[#8A3D19]">
+                    <StyleCoverPreview
+                      coverUrl={matchedCatalogNiche.cover_thumb_url || matchedCatalogNiche.cover_asset_url}
+                      placeholder={matchedCatalogNiche.cover_placeholder}
+                      name={matchedCatalogNiche.name}
+                      slug={matchedCatalogNiche.slug}
+                      compact
+                      fetchPriority="auto"
+                    />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <h2 className="font-display text-lg font-bold text-[#1C1917] dark:text-[#FAF8F6]">
+                      {t('wizard.nicheSuggestMatchTitle', { name: matchedCatalogNiche.name })}
+                    </h2>
+                    {matchedCatalogSub && (
+                      <p className="text-xs font-medium text-[#B8420A] dark:text-[#FF8C4C]">
+                        {matchedCatalogSub.name}
+                      </p>
+                    )}
+                    <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">
+                      {nicheMatch.rationale || matchedCatalogNiche.description}
                     </p>
-                  )}
-                  <p className="text-sm text-[#6B6560] dark:text-[#B0A8A2]">
-                    {nicheMatch.rationale || matchedCatalogNiche.description}
-                  </p>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -2103,7 +2115,7 @@ export const CreateWizard: React.FC<{
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {catalog.niches.map((n) => {
+              {catalog.niches.map((n, idx) => {
                 const active = n.id === activeNiche?.id;
                 const isAiMatch = n.id === inferredNicheId;
                 return (
@@ -2119,24 +2131,36 @@ export const CreateWizard: React.FC<{
                         setNicheDecision(isAiMatch ? 'accepted_match' : 'declined');
                       }
                     }}
-                    className={`p-4 rounded-xl border text-left transition-all space-y-1.5 ${
+                    className={`p-3.5 rounded-xl border text-left transition-all flex items-start gap-3 ${
                       active
                         ? 'border-[#FF6A1A] bg-[#FFF4EC] dark:bg-[#2A1810] ring-2 ring-[#FFE4D1] dark:ring-[#5C2B14]'
                         : 'border-[#EAE7E3] dark:border-[#2D2724] bg-[#FAFAF9] dark:bg-[#1F1B18] hover:border-[#FFB27A] dark:hover:border-[#8A3D19]'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
-                        {n.name}
-                      </p>
-                      {isAiMatch && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4D1] dark:bg-[#3D2114] text-[#B8420A] dark:text-[#FF8C4C] text-[10px] font-semibold shrink-0">
-                          <Sparkles className="w-3 h-3" />
-                          <span>{t('wizard.nicheAiMatch')}</span>
-                        </span>
-                      )}
+                    <div className="w-12 rounded-lg overflow-hidden shrink-0 border border-[#EAE7E3] dark:border-[#2D2724]">
+                      <StyleCoverPreview
+                        coverUrl={n.cover_thumb_url || n.cover_asset_url}
+                        placeholder={n.cover_placeholder}
+                        name={n.name}
+                        slug={n.slug}
+                        compact
+                        fetchPriority={idx < 4 ? 'auto' : 'low'}
+                      />
                     </div>
-                    <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">{n.description}</p>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-display text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                          {n.name}
+                        </p>
+                        {isAiMatch && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4D1] dark:bg-[#3D2114] text-[#B8420A] dark:text-[#FF8C4C] text-[10px] font-semibold shrink-0">
+                            <Sparkles className="w-3 h-3" />
+                            <span>{t('wizard.nicheAiMatch')}</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">{n.description}</p>
+                    </div>
                   </button>
                 );
               })}
@@ -2202,7 +2226,7 @@ export const CreateWizard: React.FC<{
           </div>
 
           <div className="max-h-[440px] overflow-y-auto pr-1.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            {catalog.styles.map((st) => {
+            {catalog.styles.map((st, idx) => {
               const active = st.id === selectedStyle?.id;
               const diffLabel =
                 st.difficulty === 'easy'
@@ -2230,9 +2254,11 @@ export const CreateWizard: React.FC<{
                 >
                   <div className="aspect-[3/4] w-full bg-[#EAE7E3] dark:bg-[#2D2724] overflow-hidden">
                     <StyleCoverPreview
-                      coverUrl={st.cover_asset_url}
+                      coverUrl={st.cover_thumb_url || st.cover_asset_url}
+                      placeholder={st.cover_placeholder}
                       name={st.name}
                       slug={st.slug}
+                      fetchPriority={idx < 8 ? 'auto' : 'low'}
                     />
                   </div>
                   <div className="p-2.5 bg-white dark:bg-[#171412] space-y-1.5 flex-1 flex flex-col justify-between">
@@ -2393,7 +2419,7 @@ export const CreateWizard: React.FC<{
                 )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {catalog.characters.map((ch) => {
+                  {catalog.characters.map((ch, idx) => {
                     const selectedIdx = characterIds.indexOf(ch.id);
                     const active = selectedIdx !== -1;
                     return (
@@ -2414,6 +2440,11 @@ export const CreateWizard: React.FC<{
                             <img
                               src={ch.master_asset_url}
                               alt={ch.name}
+                              width={480}
+                              height={640}
+                              loading="lazy"
+                              decoding="async"
+                              fetchPriority={idx < 4 ? 'auto' : 'low'}
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover"
                             />

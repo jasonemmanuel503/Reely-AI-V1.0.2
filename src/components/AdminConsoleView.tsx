@@ -147,10 +147,14 @@ interface AdminOverviewData {
     name: string;
     difficulty: string;
     cover_asset_url?: string;
+    cover_thumb_url?: string;
+    cover_placeholder?: string;
     cover_status?: StyleCoverStatus;
     cover_version?: number;
     cover_scores?: StyleCoverScores | null;
     cover_pending_url?: string;
+    cover_pending_thumb_url?: string;
+    cover_pending_placeholder?: string;
     cover_pending_version?: number;
     cover_pending_scores?: StyleCoverScores | null;
     cover_last_error?: string | null;
@@ -158,6 +162,25 @@ interface AdminOverviewData {
     consistency_pass_rate: number;
     active: number;
     references?: Array<{ id: string; style_id: string; url: string; sort_order: number }>;
+  }>;
+  niches?: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    cover_asset_url?: string;
+    cover_thumb_url?: string;
+    cover_placeholder?: string;
+    cover_status?: StyleCoverStatus;
+    cover_version?: number;
+    cover_scores?: StyleCoverScores | null;
+    cover_pending_url?: string;
+    cover_pending_thumb_url?: string;
+    cover_pending_placeholder?: string;
+    cover_pending_version?: number;
+    cover_pending_scores?: StyleCoverScores | null;
+    cover_last_error?: string | null;
+    active: number;
   }>;
   coverJob?: {
     running: boolean;
@@ -400,6 +423,7 @@ export const AdminConsoleView: React.FC<{
 
   const [coverJob, setCoverJob] = useState<AdminOverviewData['coverJob'] | null>(null);
   const [coverActionBusyId, setCoverActionBusyId] = useState<string | null>(null);
+  const [regenThumbsRunning, setRegenThumbsRunning] = useState(false);
 
   // Phase 5 audio add-ons admin state
   const [premiumVoicesDraft, setPremiumVoicesDraft] = useState<PremiumVoiceEntry[]>([]);
@@ -857,7 +881,7 @@ export const AdminConsoleView: React.FC<{
     setAdminNotice(null);
     try {
       const res = await apiFetch<NonNullable<AdminOverviewData['coverJob']> & { started?: boolean }>(
-        `/api/admin/styles/generate-covers?only_missing=${force ? 'false' : 'true'}&force=${force ? 'true' : 'false'}`,
+        `/api/admin/styles/generate-covers?only_missing=${force ? 'false' : 'true'}&force=${force ? 'true' : 'false'}&include_niches=true`,
         { method: 'POST' },
       );
       setCoverJob(res);
@@ -869,6 +893,34 @@ export const AdminConsoleView: React.FC<{
         type: 'err',
         text: err instanceof ApiError ? t(err.errorKey) : t('admin.saveFailed'),
       });
+    }
+  };
+
+  const handleRegenerateThumbnails = async () => {
+    setAdminNotice(null);
+    setRegenThumbsRunning(true);
+    try {
+      const res = await apiFetch<{ updated: number; skipped: number; failed: number }>(
+        '/api/admin/styles/regenerate-thumbnails',
+        { method: 'POST' },
+      );
+      onCatalogMutated();
+      await loadStatus();
+      setAdminNotice({
+        type: res.failed > 0 ? 'err' : 'ok',
+        text: t('admin.coverThumbsRegeneratedNotice', {
+          updated: res.updated,
+          skipped: res.skipped,
+          failed: res.failed,
+        }),
+      });
+    } catch (err) {
+      setAdminNotice({
+        type: 'err',
+        text: err instanceof ApiError ? t(err.errorKey) : t('admin.saveFailed'),
+      });
+    } finally {
+      setRegenThumbsRunning(false);
     }
   };
 
@@ -901,6 +953,45 @@ export const AdminConsoleView: React.FC<{
       onCatalogMutated();
       await loadStatus();
       setAdminNotice({ type: 'ok', text: t('admin.coverApprovedNotice') });
+    } catch (err) {
+      setAdminNotice({
+        type: 'err',
+        text: err instanceof ApiError ? t(err.errorKey) : t('admin.saveFailed'),
+      });
+    } finally {
+      setCoverActionBusyId(null);
+    }
+  };
+
+  const handleRegenerateNicheCover = async (nicheId: string) => {
+    setAdminNotice(null);
+    setCoverActionBusyId(nicheId);
+    try {
+      const res = await apiFetch<NonNullable<AdminOverviewData['coverJob']> & { started?: boolean }>(
+        `/api/admin/niches/${encodeURIComponent(nicheId)}/regenerate-cover`,
+        { method: 'POST' },
+      );
+      setCoverJob(res);
+    } catch (err) {
+      setAdminNotice({
+        type: 'err',
+        text: err instanceof ApiError ? t(err.errorKey) : t('admin.saveFailed'),
+      });
+    } finally {
+      setCoverActionBusyId(null);
+    }
+  };
+
+  const handleApproveNicheCover = async (nicheId: string) => {
+    setAdminNotice(null);
+    setCoverActionBusyId(nicheId);
+    try {
+      await apiFetch(`/api/admin/niches/${encodeURIComponent(nicheId)}/approve-cover`, {
+        method: 'POST',
+      });
+      onCatalogMutated();
+      await loadStatus();
+      setAdminNotice({ type: 'ok', text: t('admin.nicheCoverApprovedNotice') });
     } catch (err) {
       setAdminNotice({
         type: 'err',
@@ -3653,7 +3744,7 @@ export const AdminConsoleView: React.FC<{
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <PrimaryButton
-                  disabled={Boolean(coverJob?.running)}
+                  disabled={Boolean(coverJob?.running) || regenThumbsRunning}
                   loading={Boolean(coverJob?.running && !coverJob.force)}
                   onClick={() => void handleGenerateStyleCovers(false)}
                 >
@@ -3661,7 +3752,14 @@ export const AdminConsoleView: React.FC<{
                   <span>{t('admin.coverGenerateMissing')}</span>
                 </PrimaryButton>
                 <SecondaryButton
-                  disabled={Boolean(coverJob?.running)}
+                  disabled={Boolean(coverJob?.running) || regenThumbsRunning}
+                  onClick={() => void handleRegenerateThumbnails()}
+                >
+                  <RotateCcw className={`w-4 h-4 ${regenThumbsRunning ? 'animate-spin' : ''}`} />
+                  <span>{t('admin.coverRegenerateThumbs')}</span>
+                </SecondaryButton>
+                <SecondaryButton
+                  disabled={Boolean(coverJob?.running) || regenThumbsRunning}
                   onClick={() => void handleGenerateStyleCovers(true)}
                 >
                   <RotateCcw className="w-4 h-4" />
@@ -3767,7 +3865,8 @@ export const AdminConsoleView: React.FC<{
                           )}
                           <div className="rounded-lg overflow-hidden border border-[#EAE7E3] dark:border-[#2D2724] max-w-[160px]">
                             <StyleCoverPreview
-                              coverUrl={st.cover_asset_url}
+                              coverUrl={st.cover_thumb_url || st.cover_asset_url}
+                              placeholder={st.cover_placeholder}
                               name={st.name}
                               slug={st.slug}
                             />
@@ -3780,7 +3879,8 @@ export const AdminConsoleView: React.FC<{
                             </span>
                             <div className="rounded-lg overflow-hidden border-2 border-[#FF6A1A] max-w-[160px]">
                               <StyleCoverPreview
-                                coverUrl={st.cover_pending_url}
+                                coverUrl={st.cover_pending_thumb_url || st.cover_pending_url}
+                                placeholder={st.cover_pending_placeholder}
                                 name={st.name}
                                 slug={st.slug}
                               />
@@ -3838,6 +3938,151 @@ export const AdminConsoleView: React.FC<{
               })}
             </div>
           </section>
+
+          {/* Niche Covers Management Grid */}
+          {(data.niches ?? niches).length > 0 && (
+            <section className="p-5 rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] space-y-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#1C1917] dark:text-[#FAF8F6]">
+                  {t('admin.nicheCoversHeading')}
+                </h2>
+                <p className="text-xs text-[#6B6560] dark:text-[#B0A8A2]">
+                  {t('admin.nicheCoversSubheading')}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {(data.niches ?? []).map((niche) => {
+                  const statusVal: StyleCoverStatus =
+                    niche.cover_status ??
+                    (niche.cover_asset_url && !niche.cover_asset_url.startsWith('/src/assets/')
+                      ? 'approved'
+                      : 'missing');
+                  const hasPending = Boolean(niche.cover_pending_url);
+                  const activeScores = niche.cover_pending_scores ?? niche.cover_scores ?? null;
+                  const isBusy =
+                    coverActionBusyId === niche.id ||
+                    Boolean(coverJob?.running && coverJob.currentSlugs.includes(niche.slug));
+
+                  const statusBadgeClass =
+                    statusVal === 'approved'
+                      ? 'bg-[#16A34A]/10 dark:bg-[#16A34A]/20 text-[#15803D] dark:text-[#4ADE80] border-[#16A34A]/25 dark:border-[#16A34A]/40'
+                      : statusVal === 'generated'
+                        ? 'bg-[#FFF4EC] dark:bg-[#2A1810] text-[#B8420A] dark:text-[#FF8C4C] border-[#FFB27A] dark:border-[#8A3D19]'
+                        : 'bg-red-50 dark:bg-red-950/40 text-[#DC2626] dark:text-[#F87171] border-red-200 dark:border-red-900/60';
+
+                  const statusLabel =
+                    statusVal === 'approved'
+                      ? t('admin.coverStatusApproved')
+                      : statusVal === 'generated'
+                        ? t('admin.coverStatusGenerated')
+                        : t('admin.coverStatusMissing');
+
+                  return (
+                    <div
+                      key={`niche-cover-${niche.id}`}
+                      className="p-3.5 rounded-xl bg-[#FAFAF9] dark:bg-[#1F1B18] border border-[#EAE7E3] dark:border-[#2D2724] flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#1C1917] dark:text-[#FAF8F6] truncate">
+                              {niche.name}
+                            </p>
+                            <p className="text-[11px] font-mono text-[#6B6560] dark:text-[#B0A8A2]">
+                              v{niche.cover_version ?? 0}
+                              {hasPending ? ` -> v${niche.cover_pending_version ?? (niche.cover_version ?? 0) + 1}` : ''}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold shrink-0 ${statusBadgeClass}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </div>
+
+                        <div className={`grid gap-2 ${hasPending ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                          <div className="space-y-1">
+                            {hasPending && (
+                              <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#6B6560] dark:text-[#B0A8A2]">
+                                {t('admin.coverLiveLabel')}
+                              </span>
+                            )}
+                            <div className="rounded-lg overflow-hidden border border-[#EAE7E3] dark:border-[#2D2724] max-w-[160px]">
+                              <StyleCoverPreview
+                                coverUrl={niche.cover_thumb_url || niche.cover_asset_url}
+                                placeholder={niche.cover_placeholder}
+                                name={niche.name}
+                                slug={niche.slug}
+                              />
+                            </div>
+                          </div>
+                          {hasPending && (
+                            <div className="space-y-1">
+                              <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#B8420A] dark:text-[#FF8C4C]">
+                                {t('admin.coverPendingLabel')}
+                              </span>
+                              <div className="rounded-lg overflow-hidden border-2 border-[#FF6A1A] max-w-[160px]">
+                                <StyleCoverPreview
+                                  coverUrl={niche.cover_pending_thumb_url || niche.cover_pending_url}
+                                  placeholder={niche.cover_pending_placeholder}
+                                  name={niche.name}
+                                  slug={niche.slug}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {activeScores && (
+                          <div className="p-2 rounded-lg bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] grid grid-cols-2 gap-1 text-[11px] font-mono tabular-nums text-[#6B6560] dark:text-[#B0A8A2]">
+                            <span>
+                              {t('admin.coverScoreStyle')}: <strong className="text-[#1C1917] dark:text-[#FAF8F6]">{activeScores.style_match}/10</strong>
+                            </span>
+                            <span>
+                              {t('admin.coverScoreComp')}: <strong className="text-[#1C1917] dark:text-[#FAF8F6]">{activeScores.composition}/10</strong>
+                            </span>
+                            <span>
+                              {t('admin.coverScoreClean')}: <strong className="text-[#1C1917] dark:text-[#FAF8F6]">{activeScores.no_text_or_distortion}/10</strong>
+                            </span>
+                            <span>
+                              {t('admin.coverScoreAnatomy')}: <strong className="text-[#1C1917] dark:text-[#FAF8F6]">{activeScores.anatomy}/10</strong>
+                            </span>
+                          </div>
+                        )}
+
+                        {niche.cover_last_error && (
+                          <p className="text-[11px] text-[#DC2626] dark:text-[#F87171] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-lg px-2.5 py-1.5 break-words">
+                            {niche.cover_last_error}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <SecondaryButton
+                          disabled={isBusy || Boolean(coverJob?.running)}
+                          onClick={() => void handleRegenerateNicheCover(niche.id)}
+                          className="flex-1 min-h-[38px] text-xs py-1.5"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>{t('admin.coverRegenerate')}</span>
+                        </SecondaryButton>
+                        {(hasPending || statusVal === 'generated') && (
+                          <PrimaryButton
+                            disabled={isBusy}
+                            onClick={() => void handleApproveNicheCover(niche.id)}
+                            className="flex-1 min-h-[38px] text-xs py-1.5"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{t('admin.coverApprove')}</span>
+                          </PrimaryButton>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           <div className="rounded-2xl bg-white dark:bg-[#171412] border border-[#EAE7E3] dark:border-[#2D2724] divide-y divide-[#EAE7E3] dark:divide-[#2D2724]">
             {data.styles.map((st) => {

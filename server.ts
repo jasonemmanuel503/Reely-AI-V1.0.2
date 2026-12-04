@@ -232,8 +232,13 @@ import {
   runGenerateVideoJob,
 } from './server/video/pipeline.ts';
 import {
+  approveNicheCover,
   approveStyleCover,
+  buildThumbnailStoragePath,
+  createCoverThumbnailAndPlaceholder,
   getStyleCoverJobStatus,
+  queueMissingCoversInBackground,
+  regenerateExistingCoverThumbnails,
   startStyleCoverBatchJob,
 } from './server/styleCovers.ts';
 import {
@@ -243,6 +248,7 @@ import {
   getProjectMediaRefs,
   hasActiveJobForProject,
   hydrateCharacterRow,
+  hydrateNicheRows,
   hydrateProjectSummary,
   hydrateSceneRow,
   hydrateStyleRows,
@@ -646,6 +652,169 @@ app.get('/generated/:filename', (req, res) => {
   res.sendFile(resolved);
 });
 
+const COVER_RESPONSE_CACHE = new Map<string, { buffer: Buffer; contentType: string }>();
+const COVER_RESPONSE_CACHE_MAX = 96;
+
+function setCoverCacheEntry(key: string, value: { buffer: Buffer; contentType: string }) {
+  if (COVER_RESPONSE_CACHE.has(key)) {
+    COVER_RESPONSE_CACHE.delete(key);
+  }
+  COVER_RESPONSE_CACHE.set(key, value);
+  while (COVER_RESPONSE_CACHE.size > COVER_RESPONSE_CACHE_MAX) {
+    const oldestKey = COVER_RESPONSE_CACHE.keys().next().value;
+    if (!oldestKey) break;
+    COVER_RESPONSE_CACHE.delete(oldestKey);
+  }
+}
+
+function getContentTypeForCoverExt(extOrVariant: string): string {
+  const lower = extOrVariant.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return 'image/webp';
+}
+
+app.get('/api/covers/:kind/:slug/v:version/:variant', async (req, res) => {
+  const kind = req.params.kind === 'niche' ? 'niche' : req.params.kind === 'style' ? 'style' : null;
+  const slug = String(req.params.slug || '').trim();
+  const version = Number(req.params.version);
+  const variant = String(req.params.variant || '').trim();
+
+  if (!kind || !slug || !Number.isInteger(version) || version < 1) {
+    return res.status(404).end();
+  }
+
+  const allowedVariants = new Set([
+    'full.webp',
+    'full.png',
+    'full.jpg',
+    'thumb.webp',
+    'thumb.png',
+    'thumb.jpg',
+    'pending-full.webp',
+    'pending-full.png',
+    'pending-full.jpg',
+    'pending-thumb.webp',
+    'pending-thumb.png',
+    'pending-thumb.jpg',
+  ]);
+  if (!allowedVariants.has(variant)) {
+    return res.status(404).end();
+  }
+
+  const isPending = variant.startsWith('pending-');
+  const isThumb = variant.includes('thumb.');
+  const table = kind === 'niche' ? 'niches' : 'styles';
+
+  const row = db
+    .prepare(
+      `SELECT id, slug, cover_asset_url, cover_thumb_url, cover_version,
+              cover_pending_url, cover_pending_thumb_url, cover_pending_version
+       FROM ${table} WHERE slug = ? LIMIT 1`,
+    )
+    .get(slug) as
+    | {
+        id: string;
+        slug: string;
+        cover_asset_url: string;
+        cover_thumb_url: string;
+        cover_version: number;
+        cover_pending_url: string;
+        cover_pending_thumb_url: string;
+        cover_pending_version: number;
+      }
+    | undefined;
+
+  if (!row) {
+    return res.status(404).end();
+  }
+
+  const expectedVersion = isPending
+    ? Math.max(1, Number(row.cover_pending_version || Number(row.cover_version || 0) + 1))
+    : Math.max(1, Number(row.cover_version || 1));
+
+  if (version !== expectedVersion) {
+    return res.status(404).end();
+  }
+
+  const cacheKey = `${kind}:${slug}:v${version}:${variant}`;
+  const cached = COVER_RESPONSE_CACHE.get(cacheKey);
+  if (cached) {
+    setCoverCacheEntry(cacheKey, cached);
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(cached.buffer);
+  }
+
+  const fullRef = (isPending ? row.cover_pending_url : row.cover_asset_url || '').trim();
+  const thumbRef = (isPending ? row.cover_pending_thumb_url : row.cover_thumb_url || '').trim();
+  let targetRef = isThumb ? thumbRef : fullRef;
+
+  if (isThumb && !targetRef && fullRef.startsWith('storage://')) {
+    // Lazy resize-only thumbnail backfill from existing full cover
+    const parsedFull = parseStorageRef(fullRef);
+    if (parsedFull) {
+      try {
+        const fullBuf = await downloadBufferFromStorage(parsedFull.bucket, parsedFull.path);
+        if (fullBuf && fullBuf.length > 0) {
+          const { thumb, placeholderDataUri } = await createCoverThumbnailAndPlaceholder(
+            fullBuf,
+            getContentTypeForCoverExt(parsedFull.path),
+          );
+          const thumbStoragePath = buildThumbnailStoragePath(fullRef, thumb.ext);
+          const newThumbRef = await uploadBufferToStorage({
+            bucket: BUCKETS.GENERATED_MEDIA,
+            storagePath: thumbStoragePath,
+            buffer: thumb.buffer,
+            contentType: thumb.mimeType,
+            upsert: true,
+          });
+          if (isPending) {
+            db.prepare(
+              `UPDATE ${table} SET cover_pending_thumb_url = ?, cover_pending_placeholder = ? WHERE id = ?`,
+            ).run(newThumbRef, placeholderDataUri, row.id);
+          } else {
+            db.prepare(
+              `UPDATE ${table} SET cover_thumb_url = ?, cover_placeholder = ? WHERE id = ?`,
+            ).run(newThumbRef, placeholderDataUri, row.id);
+          }
+          const entry = { buffer: thumb.buffer, contentType: thumb.mimeType };
+          setCoverCacheEntry(cacheKey, entry);
+          res.setHeader('Content-Type', entry.contentType);
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          return res.send(entry.buffer);
+        }
+      } catch (err) {
+        console.warn(`[covers] lazy thumbnail backfill failed for ${cacheKey}:`, err);
+      }
+    }
+    targetRef = fullRef;
+  }
+
+  const parsedTarget = parseStorageRef(targetRef);
+  if (!parsedTarget) {
+    return res.status(404).end();
+  }
+
+  try {
+    const buf = await downloadBufferFromStorage(parsedTarget.bucket, parsedTarget.path);
+    if (!buf || buf.length === 0) {
+      return res.status(404).end();
+    }
+    const contentType = getContentTypeForCoverExt(parsedTarget.path);
+    setCoverCacheEntry(cacheKey, { buffer: buf, contentType });
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(buf);
+  } catch (err) {
+    console.warn(`[covers] failed serving ${cacheKey}:`, err);
+    return res.status(404).end();
+  }
+});
+
 // Public landing & catalog data
 app.get('/api/public/landing', async (_req, res) => {
   const showcase = db.prepare('SELECT * FROM showcase_reels').all().map((r) => {
@@ -655,7 +824,14 @@ app.get('/api/public/landing', async (_req, res) => {
       captions: JSON.parse(String(row.captions_json || '[]')),
     };
   });
-  const niches = db.prepare('SELECT * FROM niches WHERE active = 1 ORDER BY sort ASC').all();
+  const rawNiches = db.prepare('SELECT * FROM niches WHERE active = 1 ORDER BY sort ASC').all();
+  let niches: any[] = [];
+  try {
+    niches = await hydrateNicheRows(rawNiches);
+  } catch (err) {
+    console.warn('[landing:niches] hydration failed, returning base niches:', err);
+    niches = rawNiches.map((r: any) => ({ ...r, active: Boolean(r.active) }));
+  }
   const rawStyles = db.prepare('SELECT * FROM styles WHERE active = 1').all();
   let styles: any[] = [];
   try {
@@ -664,6 +840,7 @@ app.get('/api/public/landing', async (_req, res) => {
     console.warn('[landing:styles] hydration failed, returning base styles:', err);
     styles = rawStyles.map((r: any) => ({ ...r, active: Boolean(r.active), references: [] }));
   }
+  queueMissingCoversInBackground();
   const plans = db.prepare('SELECT * FROM plans WHERE active = 1 ORDER BY sort ASC').all();
   const whatsappSetting = db.prepare("SELECT value FROM app_settings WHERE key = 'whatsapp_support_url'").get() as { value: string } | undefined;
   res.json({
@@ -1130,7 +1307,14 @@ app.get('/api/catalog', requireAuth, async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
   try {
     const languages = db.prepare('SELECT * FROM languages WHERE active = 1').all();
-    const niches = db.prepare('SELECT * FROM niches WHERE active = 1 ORDER BY sort ASC').all();
+    const rawNiches = db.prepare('SELECT * FROM niches WHERE active = 1 ORDER BY sort ASC').all();
+    let niches: any[] = [];
+    try {
+      niches = await hydrateNicheRows(rawNiches);
+    } catch (err) {
+      console.warn('[catalog:niches] niche hydration failed, returning unhydrated niches:', err);
+      niches = rawNiches.map((r: any) => ({ ...r, active: Boolean(r.active) }));
+    }
     const subNiches = db
       .prepare(
         `SELECT sn.*, r.config_json FROM sub_niches sn
@@ -1154,6 +1338,7 @@ app.get('/api/catalog', requireAuth, async (req, res) => {
       console.warn('[catalog:styles] style hydration failed, returning unhydrated styles:', err);
       styles = rawStyles.map((r: any) => ({ ...r, active: Boolean(r.active), references: [] }));
     }
+    queueMissingCoversInBackground();
 
     const rawCharacters = db
       .prepare('SELECT * FROM characters WHERE is_preset = 1 OR user_id = ? ORDER BY is_preset DESC, created_at DESC')
@@ -6678,6 +6863,8 @@ app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
     const plans = db.prepare('SELECT * FROM plans ORDER BY sort ASC').all();
     const rawStyles = db.prepare('SELECT * FROM styles').all();
     const styles = await hydrateStyleRows(rawStyles, { includeAdminPending: true });
+    const rawNiches = db.prepare('SELECT * FROM niches ORDER BY sort ASC').all();
+    const niches = await hydrateNicheRows(rawNiches, { includeAdminPending: true });
     const voices = db.prepare('SELECT * FROM voices').all();
     const music = await listAllMusicTracksAdmin().catch((musicErr) => {
       console.warn('[admin:overview] listAllMusicTracksAdmin failed:', musicErr);
@@ -6734,6 +6921,7 @@ app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
       priceTable,
       plans,
       styles,
+      niches,
       coverJob: getStyleCoverJobStatus(),
       voices,
       music,
@@ -7287,10 +7475,13 @@ app.post('/api/admin/styles/generate-covers', requireAdmin, (req, res) => {
   const force = req.query.force === 'true' || req.body?.force === true;
   const onlyMissing =
     force ? false : req.query.only_missing !== 'false' && req.body?.only_missing !== false;
+  const includeNiches =
+    req.query.include_niches !== 'false' && req.body?.include_niches !== false;
 
   const { started, state } = startStyleCoverBatchJob({
     onlyMissing,
     force,
+    includeNiches,
   });
 
   if (started) {
@@ -7299,11 +7490,31 @@ app.post('/api/admin/styles/generate-covers', requireAdmin, (req, res) => {
       'generate_style_covers',
       'styles',
       'batch',
-      force ? 'Force regenerated all style covers' : 'Generated missing style covers',
-      { onlyMissing, force, total: state.total },
+      force ? 'Force regenerated all style & niche covers' : 'Generated missing style & niche covers',
+      { onlyMissing, force, includeNiches, total: state.total },
     );
   }
   res.json({ started, ...state });
+});
+
+app.post('/api/admin/styles/regenerate-thumbnails', requireAdmin, async (_req, res) => {
+  const actor = (_req as Request & { user: AuthedUser }).user;
+  try {
+    const out = await regenerateExistingCoverThumbnails();
+    COVER_RESPONSE_CACHE.clear();
+    writeAudit(
+      actor.id,
+      'regenerate_cover_thumbnails',
+      'styles',
+      'batch',
+      `Regenerated cover thumbnails (${out.updated} updated, ${out.skipped} skipped, ${out.failed} failed)`,
+      { updated: out.updated, skipped: out.skipped, failed: out.failed },
+    );
+    res.json(out);
+  } catch (err) {
+    console.error('[admin:styles:regenerate-thumbnails]', err);
+    res.status(500).json({ errorKey: 'admin.saveFailed' });
+  }
 });
 
 app.post('/api/admin/styles/:id/regenerate-cover', requireAdmin, (req, res) => {
@@ -7319,6 +7530,7 @@ app.post('/api/admin/styles/:id/regenerate-cover', requireAdmin, (req, res) => {
     onlyMissing: false,
     force: true,
     styleIds: [styleRow.id],
+    includeNiches: false,
   });
   if (!started) {
     return res.status(409).json({ errorKey: 'admin.coverJobBusy', state });
@@ -7338,6 +7550,7 @@ app.post('/api/admin/styles/:id/approve-cover', requireAdmin, async (req, res) =
   const actor = (req as Request & { user: AuthedUser }).user;
   try {
     const approved = await approveStyleCover(req.params.id);
+    COVER_RESPONSE_CACHE.clear();
     const rawStyle = db.prepare('SELECT * FROM styles WHERE id = ?').get(req.params.id);
     const hydrated = rawStyle
       ? (await hydrateStyleRows([rawStyle], { includeAdminPending: true }))[0]
@@ -7353,6 +7566,59 @@ app.post('/api/admin/styles/:id/approve-cover', requireAdmin, async (req, res) =
     res.json({ ...approved, style: hydrated });
   } catch (err) {
     console.error('[admin:styles:approve-cover]', err);
+    res.status(400).json({ errorKey: 'admin.saveFailed' });
+  }
+});
+
+app.post('/api/admin/niches/:id/regenerate-cover', requireAdmin, (req, res) => {
+  const actor = (req as Request & { user: AuthedUser }).user;
+  const nicheRow = db.prepare('SELECT id, name FROM niches WHERE id = ?').get(req.params.id) as
+    | { id: string; name: string }
+    | undefined;
+  if (!nicheRow) {
+    return res.status(404).json({ errorKey: 'admin.saveFailed' });
+  }
+
+  const { started, state } = startStyleCoverBatchJob({
+    onlyMissing: false,
+    force: true,
+    nicheIds: [nicheRow.id],
+    includeNiches: true,
+  });
+  if (!started) {
+    return res.status(409).json({ errorKey: 'admin.coverJobBusy', state });
+  }
+
+  writeAudit(
+    actor.id,
+    'regenerate_niche_cover',
+    'niche',
+    nicheRow.id,
+    `Queued cover regeneration for niche ${nicheRow.name}`,
+  );
+  res.json({ started, ...state });
+});
+
+app.post('/api/admin/niches/:id/approve-cover', requireAdmin, async (req, res) => {
+  const actor = (req as Request & { user: AuthedUser }).user;
+  try {
+    const approved = await approveNicheCover(req.params.id);
+    COVER_RESPONSE_CACHE.clear();
+    const rawNiche = db.prepare('SELECT * FROM niches WHERE id = ?').get(req.params.id);
+    const hydrated = rawNiche
+      ? (await hydrateNicheRows([rawNiche], { includeAdminPending: true }))[0]
+      : null;
+
+    writeAudit(
+      actor.id,
+      'approve_niche_cover',
+      'niche',
+      req.params.id,
+      `Approved niche cover v${approved.coverVersion}`,
+    );
+    res.json({ ...approved, niche: hydrated });
+  } catch (err) {
+    console.error('[admin:niches:approve-cover]', err);
     res.status(400).json({ errorKey: 'admin.saveFailed' });
   }
 });

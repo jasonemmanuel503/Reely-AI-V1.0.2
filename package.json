@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/__tests__/credits.test.ts src/shared/__tests__/videoPricing.test.ts src/shared/__tests__/reelAddonsPricing.test.ts src/shared/__tests__/ugcPricing.test.ts src/shared/__tests__/router.test.ts server/__tests__/videoDb.test.ts server/__tests__/videoPipeline.test.ts server/__tests__/phase5Audio.test.ts server/__tests__/videoStoryNarration.test.ts server/__tests__/hybridVideoSfx.test.ts server/__tests__/ugcPhase0.test.ts server/__tests__/ugcPhase1.test.ts server/__tests__/geminiClassificationAndIngest.test.ts server/__tests__/customNicheAndClassify.test.ts",
+    "test": "tsx --test src/shared/__tests__/credits.test.ts src/shared/__tests__/videoPricing.test.ts src/shared/__tests__/reelAddonsPricing.test.ts src/shared/__tests__/ugcPricing.test.ts src/shared/__tests__/router.test.ts server/__tests__/videoDb.test.ts server/__tests__/videoPipeline.test.ts server/__tests__/phase5Audio.test.ts server/__tests__/videoStoryNarration.test.ts server/__tests__/hybridVideoSfx.test.ts server/__tests__/ugcPhase0.test.ts server/__tests__/ugcPhase1.test.ts server/__tests__/geminiClassificationAndIngest.test.ts server/__tests__/customNicheAndClassify.test.ts server/__tests__/coverThumbnails.test.ts",
     "ugc:benchmark": "tsx scripts/ugc-benchmark.ts",
     "pregen:voices": "tsx scripts/pregenerate-voice-previews.ts",
     "gen:music": "tsx scripts/generate-music-library.ts",

@@ -258,6 +258,20 @@ export interface Niche {
   description: string;
   sort: number;
   active: boolean;
+  cover_asset_url?: string;
+  cover_thumb_url?: string;
+  cover_placeholder?: string;
+  cover_status?: StyleCoverStatus;
+  cover_version?: number;
+  cover_prompt_used?: string;
+  cover_scores?: StyleCoverScores | null;
+  cover_pending_url?: string;
+  cover_pending_thumb_url?: string;
+  cover_pending_placeholder?: string;
+  cover_pending_version?: number;
+  cover_pending_scores?: StyleCoverScores | null;
+  cover_pending_prompt?: string;
+  cover_last_error?: string | null;
   sub_niches?: SubNiche[];
 }
 
@@ -299,11 +313,15 @@ export interface StyleItem {
   difficulty: StyleDifficulty;
   style_card: string;
   cover_asset_url: string;
+  cover_thumb_url?: string;
+  cover_placeholder?: string;
   cover_status?: StyleCoverStatus;
   cover_version?: number;
   cover_prompt_used?: string;
   cover_scores?: StyleCoverScores | null;
   cover_pending_url?: string;
+  cover_pending_thumb_url?: string;
+  cover_pending_placeholder?: string;
   cover_pending_version?: number;
   cover_pending_scores?: StyleCoverScores | null;
   cover_pending_prompt?: string;

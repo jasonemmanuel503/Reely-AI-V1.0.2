@@ -178,7 +178,21 @@ export function initDatabase() {
       name TEXT NOT NULL,
       description TEXT NOT NULL,
       sort INTEGER NOT NULL DEFAULT 0,
-      active INTEGER NOT NULL DEFAULT 1
+      active INTEGER NOT NULL DEFAULT 1,
+      cover_asset_url TEXT NOT NULL DEFAULT '',
+      cover_thumb_url TEXT NOT NULL DEFAULT '',
+      cover_placeholder TEXT NOT NULL DEFAULT '',
+      cover_status TEXT NOT NULL DEFAULT 'missing',
+      cover_version INTEGER NOT NULL DEFAULT 0,
+      cover_prompt_used TEXT NOT NULL DEFAULT '',
+      cover_scores_json TEXT,
+      cover_pending_url TEXT NOT NULL DEFAULT '',
+      cover_pending_thumb_url TEXT NOT NULL DEFAULT '',
+      cover_pending_placeholder TEXT NOT NULL DEFAULT '',
+      cover_pending_version INTEGER NOT NULL DEFAULT 0,
+      cover_pending_scores_json TEXT,
+      cover_pending_prompt TEXT NOT NULL DEFAULT '',
+      cover_last_error TEXT
     );
 
     CREATE TABLE IF NOT EXISTS sub_niches (
@@ -208,11 +222,15 @@ export function initDatabase() {
       difficulty TEXT NOT NULL,
       style_card TEXT NOT NULL,
       cover_asset_url TEXT NOT NULL,
+      cover_thumb_url TEXT NOT NULL DEFAULT '',
+      cover_placeholder TEXT NOT NULL DEFAULT '',
       cover_status TEXT NOT NULL DEFAULT 'missing',
       cover_version INTEGER NOT NULL DEFAULT 0,
       cover_prompt_used TEXT NOT NULL DEFAULT '',
       cover_scores_json TEXT,
       cover_pending_url TEXT NOT NULL DEFAULT '',
+      cover_pending_thumb_url TEXT NOT NULL DEFAULT '',
+      cover_pending_placeholder TEXT NOT NULL DEFAULT '',
       cover_pending_version INTEGER NOT NULL DEFAULT 0,
       cover_pending_scores_json TEXT,
       cover_pending_prompt TEXT NOT NULL DEFAULT '',
@@ -846,6 +864,63 @@ export function initDatabase() {
   if (!styleColNames.has('cover_last_error')) {
     db.exec('ALTER TABLE styles ADD COLUMN cover_last_error TEXT');
   }
+  if (!styleColNames.has('cover_thumb_url')) {
+    db.exec("ALTER TABLE styles ADD COLUMN cover_thumb_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!styleColNames.has('cover_placeholder')) {
+    db.exec("ALTER TABLE styles ADD COLUMN cover_placeholder TEXT NOT NULL DEFAULT ''");
+  }
+  if (!styleColNames.has('cover_pending_thumb_url')) {
+    db.exec("ALTER TABLE styles ADD COLUMN cover_pending_thumb_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!styleColNames.has('cover_pending_placeholder')) {
+    db.exec("ALTER TABLE styles ADD COLUMN cover_pending_placeholder TEXT NOT NULL DEFAULT ''");
+  }
+
+  const nicheCols = db.prepare('PRAGMA table_info(niches)').all() as Array<{ name: string }>;
+  const nicheColNames = new Set(nicheCols.map((c) => c.name));
+  if (!nicheColNames.has('cover_asset_url')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_asset_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_thumb_url')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_thumb_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_placeholder')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_placeholder TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_status')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_status TEXT NOT NULL DEFAULT 'missing'");
+  }
+  if (!nicheColNames.has('cover_version')) {
+    db.exec('ALTER TABLE niches ADD COLUMN cover_version INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!nicheColNames.has('cover_prompt_used')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_prompt_used TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_scores_json')) {
+    db.exec('ALTER TABLE niches ADD COLUMN cover_scores_json TEXT');
+  }
+  if (!nicheColNames.has('cover_pending_url')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_pending_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_pending_thumb_url')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_pending_thumb_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_pending_placeholder')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_pending_placeholder TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_pending_version')) {
+    db.exec('ALTER TABLE niches ADD COLUMN cover_pending_version INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!nicheColNames.has('cover_pending_scores_json')) {
+    db.exec('ALTER TABLE niches ADD COLUMN cover_pending_scores_json TEXT');
+  }
+  if (!nicheColNames.has('cover_pending_prompt')) {
+    db.exec("ALTER TABLE niches ADD COLUMN cover_pending_prompt TEXT NOT NULL DEFAULT ''");
+  }
+  if (!nicheColNames.has('cover_last_error')) {
+    db.exec('ALTER TABLE niches ADD COLUMN cover_last_error TEXT');
+  }
 
   const videoClipCols = db.prepare('PRAGMA table_info(video_clips)').all() as Array<{ name: string }>;
   const videoClipColNames = new Set(videoClipCols.map((c) => c.name));
@@ -1278,11 +1353,21 @@ export function initDatabase() {
   // Fix C: Clean deprecated /src/assets/ paths & sync cover_status, plus rename third-party studio style/character names
   db.exec(`
     UPDATE styles
-    SET cover_asset_url = ''
+    SET cover_asset_url = '',
+        cover_thumb_url = '',
+        cover_placeholder = ''
     WHERE cover_asset_url LIKE '/src/assets/%'
   `);
   db.exec(`
     UPDATE styles
+    SET cover_status = CASE
+      WHEN cover_pending_url IS NOT NULL AND TRIM(cover_pending_url) != '' THEN 'generated'
+      WHEN cover_asset_url IS NOT NULL AND TRIM(cover_asset_url) != '' THEN 'approved'
+      ELSE 'missing'
+    END
+  `);
+  db.exec(`
+    UPDATE niches
     SET cover_status = CASE
       WHEN cover_pending_url IS NOT NULL AND TRIM(cover_pending_url) != '' THEN 'generated'
       WHEN cover_asset_url IS NOT NULL AND TRIM(cover_asset_url) != '' THEN 'approved'

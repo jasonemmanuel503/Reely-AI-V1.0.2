@@ -278,6 +278,100 @@ function safeParseJsonObject(raw: unknown) {
   }
 }
 
+function buildVersionedCoverUrl(
+  kind: 'style' | 'niche',
+  slug: string,
+  version: number,
+  variant: 'full' | 'thumb' | 'pending-full' | 'pending-thumb',
+  ext: 'webp' | 'png' | 'jpg' = 'webp',
+): string {
+  const safeVersion = Math.max(1, Math.round(version || 1));
+  return `/api/covers/${kind}/${encodeURIComponent(slug)}/v${safeVersion}/${variant}.${ext}`;
+}
+
+function detectExtensionFromRef(ref: string): 'webp' | 'png' | 'jpg' {
+  const lower = ref.toLowerCase();
+  if (lower.endsWith('.png')) return 'png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'jpg';
+  return 'webp';
+}
+
+async function resolveCoverUrlsForEntity(
+  kind: 'style' | 'niche',
+  row: any,
+  opts?: { includeAdminPending?: boolean },
+) {
+  const slug = String(row.slug || row.id || '');
+  const rawCover =
+    typeof row.cover_asset_url === 'string' && !row.cover_asset_url.startsWith('/src/assets/')
+      ? row.cover_asset_url.trim()
+      : '';
+  const rawThumb =
+    typeof row.cover_thumb_url === 'string' && !row.cover_thumb_url.startsWith('/src/assets/')
+      ? row.cover_thumb_url.trim()
+      : '';
+  const coverVersion = Math.max(0, Number(row.cover_version || 0));
+
+  let coverUrl = '';
+  let thumbUrl = '';
+  if (rawCover) {
+    if (rawCover.startsWith('storage://')) {
+      const effectiveVer = Math.max(1, coverVersion || 1);
+      coverUrl = buildVersionedCoverUrl(kind, slug, effectiveVer, 'full', detectExtensionFromRef(rawCover));
+      thumbUrl = buildVersionedCoverUrl(
+        kind,
+        slug,
+        effectiveVer,
+        'thumb',
+        rawThumb ? detectExtensionFromRef(rawThumb) : 'webp',
+      );
+    } else {
+      coverUrl = await safeResolveMediaUrl(rawCover);
+      thumbUrl = rawThumb ? await safeResolveMediaUrl(rawThumb) : coverUrl;
+    }
+  }
+
+  const coverPlaceholder = typeof row.cover_placeholder === 'string' ? row.cover_placeholder : '';
+
+  const rawPendingUrl = typeof row.cover_pending_url === 'string' ? row.cover_pending_url.trim() : '';
+  const rawPendingThumb = typeof row.cover_pending_thumb_url === 'string' ? row.cover_pending_thumb_url.trim() : '';
+  const pendingVersion = Math.max(0, Number(row.cover_pending_version || 0));
+
+  let resolvedPendingUrl = '';
+  let resolvedPendingThumbUrl = '';
+  if (opts?.includeAdminPending && rawPendingUrl) {
+    if (rawPendingUrl.startsWith('storage://')) {
+      const effectivePendingVer = Math.max(1, pendingVersion || coverVersion + 1);
+      resolvedPendingUrl = buildVersionedCoverUrl(
+        kind,
+        slug,
+        effectivePendingVer,
+        'pending-full',
+        detectExtensionFromRef(rawPendingUrl),
+      );
+      resolvedPendingThumbUrl = buildVersionedCoverUrl(
+        kind,
+        slug,
+        effectivePendingVer,
+        'pending-thumb',
+        rawPendingThumb ? detectExtensionFromRef(rawPendingThumb) : 'webp',
+      );
+    } else {
+      resolvedPendingUrl = await safeResolveMediaUrl(rawPendingUrl);
+      resolvedPendingThumbUrl = rawPendingThumb ? await safeResolveMediaUrl(rawPendingThumb) : resolvedPendingUrl;
+    }
+  }
+
+  return {
+    coverUrl,
+    thumbUrl,
+    coverPlaceholder,
+    resolvedPendingUrl,
+    resolvedPendingThumbUrl,
+    pendingPlaceholder: typeof row.cover_pending_placeholder === 'string' ? row.cover_pending_placeholder : '',
+  };
+}
+
 export async function hydrateStyleRows(
   rows: any[],
   opts?: { includeAdminPending?: boolean },
@@ -297,11 +391,7 @@ export async function hydrateStyleRows(
 
   return Promise.all(
     rows.map(async (row) => {
-      const rawCover =
-        typeof row.cover_asset_url === 'string' && !row.cover_asset_url.startsWith('/src/assets/')
-          ? row.cover_asset_url
-          : '';
-      const coverUrl = rawCover ? await safeResolveMediaUrl(rawCover) : '';
+      const resolvedCovers = await resolveCoverUrlsForEntity('style', row, opts);
       const rawRefs = refsByStyle.get(String(row.id)) ?? [];
       const references = await Promise.all(
         rawRefs.map(async (r) => ({
@@ -312,6 +402,8 @@ export async function hydrateStyleRows(
       const {
         cover_scores_json,
         cover_pending_url,
+        cover_pending_thumb_url,
+        cover_pending_placeholder,
         cover_pending_version,
         cover_pending_scores_json,
         cover_pending_prompt,
@@ -323,7 +415,7 @@ export async function hydrateStyleRows(
       const resolvedStatus =
         row.cover_status === 'approved' || row.cover_status === 'generated' || row.cover_status === 'missing'
           ? row.cover_status
-          : coverUrl
+          : resolvedCovers.coverUrl
             ? 'approved'
             : 'missing';
 
@@ -331,31 +423,94 @@ export async function hydrateStyleRows(
         return {
           ...base,
           active: Boolean(row.active),
-          cover_asset_url: coverUrl,
-          cover_status: coverUrl ? 'approved' : 'missing',
+          cover_asset_url: resolvedCovers.coverUrl,
+          cover_thumb_url: resolvedCovers.thumbUrl,
+          cover_placeholder: resolvedCovers.coverPlaceholder,
+          cover_status: resolvedCovers.coverUrl ? 'approved' : 'missing',
           cover_version: Number(row.cover_version || 0),
           references,
         };
       }
 
-      const resolvedPendingUrl = cover_pending_url
-        ? await safeResolveMediaUrl(String(cover_pending_url))
-        : '';
-
       return {
         ...base,
         active: Boolean(row.active),
-        cover_asset_url: coverUrl,
+        cover_asset_url: resolvedCovers.coverUrl,
+        cover_thumb_url: resolvedCovers.thumbUrl,
+        cover_placeholder: resolvedCovers.coverPlaceholder,
         cover_status: resolvedStatus,
         cover_version: Number(row.cover_version || 0),
         cover_prompt_used: cover_prompt_used || '',
         cover_scores: safeParseJsonObject(cover_scores_json),
-        cover_pending_url: resolvedPendingUrl,
+        cover_pending_url: resolvedCovers.resolvedPendingUrl,
+        cover_pending_thumb_url: resolvedCovers.resolvedPendingThumbUrl,
+        cover_pending_placeholder: resolvedCovers.pendingPlaceholder,
         cover_pending_version: Number(cover_pending_version || 0),
         cover_pending_scores: safeParseJsonObject(cover_pending_scores_json),
         cover_pending_prompt: cover_pending_prompt || '',
         cover_last_error: cover_last_error || null,
         references,
+      };
+    }),
+  );
+}
+
+export async function hydrateNicheRows(
+  rows: any[],
+  opts?: { includeAdminPending?: boolean },
+) {
+  return Promise.all(
+    rows.map(async (row) => {
+      const resolvedCovers = await resolveCoverUrlsForEntity('niche', row, opts);
+      const {
+        cover_scores_json,
+        cover_pending_url,
+        cover_pending_thumb_url,
+        cover_pending_placeholder,
+        cover_pending_version,
+        cover_pending_scores_json,
+        cover_pending_prompt,
+        cover_last_error,
+        cover_prompt_used,
+        ...base
+      } = row;
+
+      const resolvedStatus =
+        row.cover_status === 'approved' || row.cover_status === 'generated' || row.cover_status === 'missing'
+          ? row.cover_status
+          : resolvedCovers.coverUrl
+            ? 'approved'
+            : 'missing';
+
+      if (!opts?.includeAdminPending) {
+        return {
+          ...base,
+          active: Boolean(row.active),
+          cover_asset_url: resolvedCovers.coverUrl,
+          cover_thumb_url: resolvedCovers.thumbUrl,
+          cover_placeholder: resolvedCovers.coverPlaceholder,
+          cover_status: resolvedCovers.coverUrl ? 'approved' : 'missing',
+          cover_version: Number(row.cover_version || 0),
+        };
+      }
+
+      return {
+        ...base,
+        active: Boolean(row.active),
+        cover_asset_url: resolvedCovers.coverUrl,
+        cover_thumb_url: resolvedCovers.thumbUrl,
+        cover_placeholder: resolvedCovers.coverPlaceholder,
+        cover_status: resolvedStatus,
+        cover_version: Number(row.cover_version || 0),
+        cover_prompt_used: cover_prompt_used || '',
+        cover_scores: safeParseJsonObject(cover_scores_json),
+        cover_pending_url: resolvedCovers.resolvedPendingUrl,
+        cover_pending_thumb_url: resolvedCovers.resolvedPendingThumbUrl,
+        cover_pending_placeholder: resolvedCovers.pendingPlaceholder,
+        cover_pending_version: Number(cover_pending_version || 0),
+        cover_pending_scores: safeParseJsonObject(cover_pending_scores_json),
+        cover_pending_prompt: cover_pending_prompt || '',
+        cover_last_error: cover_last_error || null,
       };
     }),
   );
