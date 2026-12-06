@@ -1,0 +1,93 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reely landing design</title>
+<style>
+:root{--bg:#FAFAFC;--ink:#14121F;--mut:#6B6880;--line:#E9E7F0;--or:#FF6A1A;--vi:#6C5CE7;--ort:#FFF1E8;--vit:#F0EEFF;--card:#fff}
+*{box-sizing:border-box;margin:0}body{font-family:Inter,system-ui,sans-serif;background:var(--bg);color:var(--ink);line-height:1.55;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+.w{max-width:1160px;margin:0 auto;padding:0 28px;position:relative}
+main{display:block;overflow:hidden}section{position:relative;padding:96px 0;overflow:hidden}
+h1{font-size:60px;line-height:1.04;letter-spacing:-.035em;font-weight:600}
+h2{font-size:38px;line-height:1.1;letter-spacing:-.03em;font-weight:600}
+h3{font-size:19px;letter-spacing:-.015em;font-weight:600}
+p.l{font-size:18px;color:var(--mut)}p.s{font-size:15px;color:var(--mut)}
+.blob{position:absolute;z-index:0;pointer-events:none}
+.btn{display:inline-flex;align-items:center;gap:8px;height:48px;padding:0 22px;border-radius:12px;font-weight:500;font-size:15px;border:1px solid var(--line);background:#fff;color:var(--ink)}
+.btn.p{background:var(--ink);color:#fff;border-color:var(--ink)}.btn.sm{height:40px;padding:0 16px;font-size:14px}
+header{position:sticky;top:0;z-index:20;background:rgba(250,250,252,.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+header .w{height:68px;display:flex;align-items:center;justify-content:space-between}
+.logo{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;letter-spacing:-.02em}
+.logo i{width:28px;height:28px;border-radius:9px;background:var(--or);display:block;position:relative}.logo i:after{content:"";position:absolute;left:10px;top:8px;border-left:9px solid #fff;border-top:6px solid transparent;border-bottom:6px solid transparent}
+nav{display:flex;gap:32px;font-size:15px;color:var(--mut)}.menu{display:none;width:40px;height:40px;border:1px solid var(--line);border-radius:12px;background:#fff;align-items:center;justify-content:center}
+.hero{display:grid;grid-template-columns:1.05fr 1fr;gap:56px;align-items:center;padding-top:72px}
+.hero .l{margin:22px 0 32px;max-width:480px}.row{display:flex;gap:12px;flex-wrap:wrap}
+.pill{display:inline-flex;gap:8px;align-items:center;font-size:13px;background:var(--ort);color:#B24400;padding:6px 12px;border-radius:99px;margin-bottom:22px;font-weight:500}
+.studio{background:var(--card);border:1px solid var(--line);border-radius:28px;padding:18px;box-shadow:0 30px 60px -30px rgba(60,40,120,.25);position:relative;z-index:1}
+.prompt{border:1px solid var(--line);border-radius:14px;padding:14px 16px;font-size:14px;color:var(--mut);display:flex;justify-content:space-between;gap:12px;align-items:center}
+.prompt b{background:var(--or);color:#fff;border-radius:9px;font-size:13px;padding:7px 12px;font-weight:500;white-space:nowrap}
+.scenes{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px;margin-top:14px}
+.sc{aspect-ratio:9/14;border-radius:14px;position:relative;overflow:hidden}.sc em{position:absolute;left:8px;right:8px;bottom:9px;background:rgba(20,18,31,.78);color:#fff;border-radius:7px;font-style:normal;font-size:11px;padding:4px 6px;text-align:center}
+.tl{display:flex;align-items:center;gap:12px;margin-top:14px;font-size:12px;color:var(--mut)}.tl span{flex:1;height:6px;border-radius:9px;background:var(--line);position:relative}.tl span:after{content:"";position:absolute;left:0;top:0;bottom:0;width:62%;background:var(--or);border-radius:9px}
+.i{display:inline-flex;width:22px;height:22px;border-radius:50%;border:1px solid var(--line);background:#fff;align-items:center;justify-content:center;font-size:12px;font-style:italic;color:var(--mut);flex:none}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;padding:34px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.stats div{display:flex;flex-direction:column;gap:4px}.stats strong{font-size:28px;letter-spacing:-.03em;font-weight:600}.stats span{font-size:14px;color:var(--mut);display:flex;gap:8px;align-items:center}
+.head{max-width:560px;margin-bottom:48px}.head p{margin-top:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.pc{background:var(--card);border:1px solid var(--line);border-radius:28px;padding:20px;display:flex;flex-direction:column;gap:20px;position:relative;z-index:1}
+.vis{height:230px;border-radius:20px;display:flex;align-items:center;justify-content:center;gap:14px;overflow:hidden}
+.pc .t{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0 6px}.pc p{padding:0 6px 6px;font-size:15px;color:var(--mut);margin-top:-8px}
+.hint{position:absolute;right:20px;bottom:70px;max-width:260px;background:var(--ink);color:#fff;border-radius:14px;padding:12px 16px;font-size:13px;text-align:center;line-height:1.5}
+.who{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}.who div{padding:28px;border-radius:24px;background:var(--card);border:1px solid var(--line);display:flex;flex-direction:column;gap:10px;position:relative;z-index:1}
+.price{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;position:relative;z-index:1}
+.pl{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:26px;display:flex;flex-direction:column;gap:16px}.pl.f{border:2px solid var(--or)}
+.pl strong{font-size:34px;letter-spacing:-.03em;font-weight:600}.pl small{font-size:14px;color:var(--mut);font-weight:400;letter-spacing:0}
+.pl ul{list-style:none;padding:0;display:flex;flex-direction:column;gap:9px;font-size:14px;color:var(--mut)}.pl li:before{content:"✓";color:var(--or);margin-right:8px;font-weight:600}
+.cur{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:#fff;border-radius:99px;padding:6px 6px 6px 14px;font-size:14px;margin-top:18px}
+.q{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;position:relative;z-index:1}.q div{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:26px;font-size:15px;display:flex;flex-direction:column;gap:20px}
+.av{display:flex;gap:12px;align-items:center;font-size:14px}.av i{width:38px;height:38px;border-radius:50%;display:block}.av span{color:var(--mut);display:block;font-size:13px}
+.faq{max-width:760px;position:relative;z-index:1}.faq div{border-top:1px solid var(--line);padding:22px 0}.faq div:last-child{border-bottom:1px solid var(--line)}.faq h3{display:flex;justify-content:space-between;font-size:17px}.faq p{margin-top:10px;color:var(--mut);font-size:15px;max-width:620px}
+.cta{background:var(--ink);color:#fff;border-radius:36px;padding:72px 40px;text-align:center;position:relative;overflow:hidden}.cta p{color:#B9B6CC;margin:14px 0 30px}.cta .btn{background:#fff;border-color:#fff}
+footer{padding:36px 0 48px;color:var(--mut);font-size:14px}footer .w{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}footer nav{gap:24px}
+@media(max-width:860px){.w{padding:0 20px}section{padding:64px 0}h1{font-size:38px}h2{font-size:29px}nav,header .btn.g{display:none}.menu{display:flex}
+.hero,.grid2,.who,.q{grid-template-columns:1fr}.hero{padding-top:40px;gap:40px}.stats,.price{grid-template-columns:1fr 1fr}.stats strong{font-size:23px}.cta{padding:52px 22px;border-radius:28px}.vis{height:190px}.hint{right:16px;left:16px;max-width:none;bottom:64px}.head{margin-bottom:32px}}
+</style></head><body>
+<header><div class="w"><div style="display:flex;gap:10px;align-items:center"><span class="menu"><svg width="18" height="18" fill="none" stroke="#14121F" stroke-width="2" stroke-linecap="round"><path d="M2 5h14M2 13h14"/></svg></span><span class="logo"><i></i>Reely</span></div>
+<nav><span>Products</span><span>Pricing</span><span>FAQ</span><span>Sign in</span></nav><a class="btn p sm">Create</a></div></header>
+<main>
+<section style="padding-top:0;overflow:hidden"><svg class="blob" style="right:-120px;top:-60px" width="620" height="560" viewBox="0 0 620 560"><path d="M380 40c110-30 220 50 210 170s-90 190-210 200-230-70-220-190S270 70 380 40z" fill="#FF6A1A" opacity=".16"/></svg>
+<svg class="blob" style="left:-160px;top:320px" width="460" height="420" viewBox="0 0 460 420"><path d="M200 30c110-20 210 60 190 160s-100 180-200 170S10 280 30 180 100 50 200 30z" fill="#6C5CE7" opacity=".13"/></svg>
+<div class="w hero"><div><span class="pill">New · UGC Ads studio</span><h1>From one idea or product photo to a finished video</h1><p class="l">Reels, AI video, talking avatars and ad creatives in one studio. Describe it, review the scenes, export.</p><div class="row"><a class="btn p">Start free</a><a class="btn">Watch demo</a></div></div>
+<div class="studio"><div class="prompt"><span>A calm 30-second story about starting over…</span><b>Generate</b></div>
+<div class="scenes"><div class="sc" style="background:#FFD9C2"><svg viewBox="0 0 90 140" width="100%" height="100%"><circle cx="45" cy="52" r="20" fill="#FF6A1A"/><path d="M0 110c20-24 60-24 90 0v30H0z" fill="#14121F" opacity=".85"/></svg><em>Nobody is coming</em></div><div class="sc" style="background:#DCD7FF"><svg viewBox="0 0 90 140" width="100%" height="100%"><rect x="14" y="40" width="62" height="70" rx="10" fill="#6C5CE7"/><circle cx="45" cy="75" r="14" fill="#fff"/></svg><em>to save your year</em></div><div class="sc" style="background:#FFE8A8"><svg viewBox="0 0 90 140" width="100%" height="100%"><path d="M0 100c25-30 65-30 90 0v40H0z" fill="#FF6A1A"/><circle cx="62" cy="40" r="16" fill="#fff"/></svg><em>Start before sunrise</em></div><div class="sc" style="background:#C9EFE2"><svg viewBox="0 0 90 140" width="100%" height="100%"><rect x="20" y="30" width="50" height="80" rx="25" fill="#14121F" opacity=".85"/><circle cx="45" cy="62" r="10" fill="#fff"/></svg><em>Keep the promise</em></div></div>
+<div class="tl"><span></span>0:19 / 0:30</div></div></div></section>
+
+<div class="w"><div class="stats"><div><strong>1080p</strong><span>Export quality <b class="i">i</b></span></div><div><strong>15 min</strong><span>Longest video <b class="i">i</b></span></div><div><strong>20+</strong><span>Languages <b class="i">i</b></span></div><div><strong>3 ratios</strong><span>9:16, 4:5, 1:1 <b class="i">i</b></span></div></div></div>
+
+<section id="products"><svg class="blob" style="right:-140px;top:40px" width="420" height="420" viewBox="0 0 420 420"><path d="M210 20c100 0 190 80 180 180s-90 190-190 180S20 290 30 190 110 20 210 20z" fill="#6C5CE7" opacity=".1"/></svg>
+<div class="w"><div class="head"><h2>Four studios, one place to create</h2><p class="l">Pick what you're making. Everything shares your characters, voices and credits.</p></div>
+<div class="grid2">
+<div class="pc"><div class="vis" style="background:var(--ort)"><svg width="110" height="190" viewBox="0 0 110 190"><rect x="3" y="3" width="104" height="184" rx="18" fill="#fff" stroke="#14121F" stroke-width="3"/><rect x="14" y="16" width="82" height="110" rx="10" fill="#FFD9C2"/><circle cx="55" cy="62" r="16" fill="#FF6A1A"/><rect x="22" y="138" width="66" height="14" rx="7" fill="#14121F"/><rect x="34" y="160" width="42" height="8" rx="4" fill="#E9E7F0"/></svg></div><div class="t"><h3>Reels</h3><b class="i">i</b></div><p>Faceless vertical stories with captions, voice and music.</p></div>
+<div class="pc"><div class="vis" style="background:var(--vit)"><svg width="250" height="150" viewBox="0 0 250 150"><rect x="3" y="3" width="244" height="120" rx="16" fill="#fff" stroke="#14121F" stroke-width="3"/><circle cx="125" cy="63" r="24" fill="#6C5CE7"/><path d="M118 52l18 11-18 11z" fill="#fff"/><rect x="20" y="136" width="210" height="6" rx="3" fill="#E9E7F0"/><rect x="20" y="136" width="120" height="6" rx="3" fill="#6C5CE7"/></svg></div><div class="t"><h3>AI Video</h3><b class="i">i</b></div><p>Turn a prompt or an image into video with native sound.</p><div class="hint">Text or image to video, up to 15 minutes, in vertical or landscape.</div></div>
+<div class="pc"><div class="vis" style="background:#E7F6F0"><svg width="230" height="150" viewBox="0 0 230 150"><circle cx="70" cy="62" r="42" fill="#fff" stroke="#14121F" stroke-width="3"/><circle cx="56" cy="58" r="4" fill="#14121F"/><circle cx="84" cy="58" r="4" fill="#14121F"/><path d="M56 78q14 10 28 0" stroke="#14121F" stroke-width="3" fill="none" stroke-linecap="round"/><g fill="#1D9E75"><rect x="130" y="54" width="8" height="20" rx="4"/><rect x="146" y="40" width="8" height="48" rx="4"/><rect x="162" y="48" width="8" height="32" rx="4"/><rect x="178" y="34" width="8" height="60" rx="4"/><rect x="194" y="52" width="8" height="24" rx="4"/></g></svg></div><div class="t"><h3>Talking Avatar</h3><b class="i">i</b></div><p>A presenter that speaks your script with natural lip sync.</p></div>
+<div class="pc"><div class="vis" style="background:#FFF4CC"><svg width="250" height="150" viewBox="0 0 250 150"><rect x="20" y="30" width="80" height="100" rx="14" fill="#fff" stroke="#14121F" stroke-width="3"/><rect x="38" y="62" width="44" height="52" rx="8" fill="#FF6A1A"/><rect x="118" y="20" width="44" height="78" rx="8" fill="#fff" stroke="#14121F" stroke-width="2.5"/><rect x="172" y="20" width="58" height="72" rx="8" fill="#fff" stroke="#14121F" stroke-width="2.5"/><rect x="118" y="108" width="52" height="30" rx="8" fill="#14121F"/></svg></div><div class="t"><h3>UGC Ads</h3><b class="i">i</b></div><p>Product photos into ad videos with script, music and copy.</p></div>
+</div></div></section>
+
+<section style="background:#fff;border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="w"><div class="head"><h2>Voices, music and sound that fit</h2><p class="l">Natural narration in many languages and accents, music matched to the mood, and sound effects under the voice.</p></div>
+<div class="who"><div><h3>Narration</h3><p class="s">Standard and premium voices, or upload your own recording.</p></div><div><h3>Music</h3><p class="s">Pick a track by mood, or bring your own audio.</p></div><div><h3>Sound effects</h3><p class="s">Scene-matched effects, mixed cleanly under the voice.</p></div></div></div></section>
+
+<section><div class="w"><div class="head"><h2>Made for people who publish often</h2></div><div class="who"><div><h3>Creators</h3><p class="s">Post daily without filming. Keep one character across every story.</p></div><div><h3>Sellers and brands</h3><p class="s">Turn product photos into ads in three formats, with copy included.</p></div><div><h3>Teams and agencies</h3><p class="s">Draft, review and revise scenes before you spend a credit on video.</p></div></div></div></section>
+
+<section id="pricing" style="background:#fff;border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><svg class="blob" style="left:-120px;top:0" width="360" height="360" viewBox="0 0 360 360"><path d="M180 20c90 0 160 70 150 160s-70 160-160 150S20 260 30 170 90 20 180 20z" fill="#FF6A1A" opacity=".1"/></svg>
+<div class="w"><div class="head" style="max-width:none"><h2>Pay in your own currency</h2><p class="l" style="max-width:520px">Prices adjust to where you are. Cards and local payment methods supported.</p><div class="cur">🇺🇸 USD · US dollar <b class="i">i</b></div></div>
+<div class="price"><div class="pl"><h3>Free</h3><strong>$0</strong><ul><li>120 starter credits</li><li>30s reels</li><li>Watermarked exports</li></ul><a class="btn">Start free</a></div>
+<div class="pl"><h3>Starter</h3><strong>$6 <small>/ month</small></strong><ul><li>1,000 credits</li><li>All voices and styles</li><li>AI Video access</li></ul><a class="btn">Choose Starter</a></div>
+<div class="pl f"><h3>Creator</h3><strong>$15 <small>/ month</small></strong><ul><li>2,700 credits</li><li>UGC Ads studio</li><li>Premium voices</li></ul><a class="btn p">Choose Creator</a></div>
+<div class="pl"><h3>Pro</h3><strong>$33 <small>/ month</small></strong><ul><li>6,300 credits</li><li>Longest videos</li><li>Priority rendering</li></ul><a class="btn">Choose Pro</a></div></div></div></section>
+
+<section><div class="w"><div class="head"><h2>What early users say</h2><p class="s" style="margin-top:10px">Sample reviews, replaced with real ones soon.</p></div>
+<div class="q"><div>“I used to spend a weekend on one video. Now I review scenes and post the same day.”<span class="av"><i style="background:#FFD9C2"></i><b style="font-weight:500">Sample name<span>Content creator</span></b></span></div><div>“The ad exports in three sizes saved me a lot of editing.”<span class="av"><i style="background:#DCD7FF"></i><b style="font-weight:500">Sample name<span>Online seller</span></b></span></div><div>“Keeping the same character across scenes finally made my stories feel consistent.”<span class="av"><i style="background:#C9EFE2"></i><b style="font-weight:500">Sample name<span>Storyteller</span></b></span></div></div></div></section>
+
+<section id="faq" style="padding-top:0"><div class="w"><div class="head"><h2>Questions, answered</h2></div><div class="faq">
+<div><h3>How far do my credits go?<span>–</span></h3><p>A 30-second reel starts at 141 credits. Video, avatar and ad costs show before you confirm.</p></div>
+<div><h3>What if a generation fails?<span>+</span></h3></div><div><h3>Can I use my own voice or music?<span>+</span></h3></div><div><h3>Which payment methods work?<span>+</span></h3></div></div></div></section>
+
+<section style="padding-top:0"><div class="w"><div class="cta"><svg class="blob" style="left:-60px;top:-80px" width="300" height="300" viewBox="0 0 300 300"><path d="M150 20c80 0 140 60 130 130s-60 130-130 130S20 220 30 150 70 20 150 20z" fill="#FF6A1A" opacity=".35"/></svg><svg class="blob" style="right:-60px;bottom:-90px" width="320" height="320" viewBox="0 0 320 320"><path d="M160 20c90 0 150 70 140 150s-70 140-150 130S20 240 30 160 70 20 160 20z" fill="#6C5CE7" opacity=".4"/></svg><div style="position:relative;z-index:1"><h2>Your first video is a sentence away</h2><p>Start free. No card needed.</p><a class="btn">Start free</a></div></div></div></section></main>
+<footer><div class="w"><span class="logo"><i></i>Reely</span><nav><span>Terms</span><span>Privacy</span><span>Support</span></nav><span>© Reely AI</span></div></footer>
+</body></html>

@@ -19,6 +19,7 @@ import {
   normalizeVisualDensity,
   VISUAL_DENSITY_SECONDS,
 } from './src/shared/credits.ts';
+import { BASE_PLAN_CURRENCY, currencyFromCountry } from './src/shared/landingCurrency.ts';
 import { LIPSYNC_MODEL_IDS, normalizeLipSyncModelId } from './src/shared/lipsyncModels.ts';
 import {
   allocatePerSceneVoiceCredits,
@@ -458,7 +459,7 @@ app.get('/api/health/deep', async (req, res) => {
 });
 
 app.use('/api', (req, res, next) => {
-  if (req.path === '/health' || req.path === '/health/deep') return next();
+  if (req.path === '/health' || req.path === '/health/deep' || req.path === '/public/rates') return next();
   const missing = getMissingSupabaseEnv();
   if (missing.length > 0) {
     return res.status(503).json({
@@ -863,6 +864,132 @@ app.get('/api/public/landing', async (_req, res) => {
     plans,
     whatsappSupportUrl: whatsappSetting?.value || 'https://wa.me/237600000000',
   });
+});
+
+interface CachedExchangeRates {
+  rates: Record<string, number>;
+  updatedAt: string;
+  fetchedAtMs: number;
+}
+
+const EXCHANGE_RATES_TTL_MS = 6 * 60 * 60 * 1000;
+let cachedExchangeRates: CachedExchangeRates | null = null;
+let pendingRatesFetch: Promise<CachedExchangeRates> | null = null;
+
+function extractVisitorCountryCode(req: Request): string | null {
+  const headerNames = ['cf-ipcountry', 'x-vercel-ip-country', 'x-appengine-country', 'x-country-code'];
+  for (const name of headerNames) {
+    const raw = req.headers[name];
+    const value = (Array.isArray(raw) ? raw[0] : raw)?.trim().toUpperCase();
+    if (value && /^[A-Z]{2}$/.test(value) && value !== 'XX' && value !== 'T1' && value !== 'ZZ') {
+      return value;
+    }
+  }
+  const acceptLang = req.headers['accept-language'];
+  const rawLang = Array.isArray(acceptLang) ? acceptLang[0] : acceptLang;
+  if (rawLang) {
+    const primary = rawLang.split(',')[0]?.trim();
+    if (primary) {
+      const regionMatch = primary.match(/[-_]([A-Za-z]{2})\b/);
+      if (regionMatch?.[1]) {
+        return regionMatch[1].toUpperCase();
+      }
+    }
+  }
+  return null;
+}
+
+async function fetchExchangeRatesWithCache(): Promise<{ entry: CachedExchangeRates; stale: boolean }> {
+  const now = Date.now();
+  if (cachedExchangeRates && now - cachedExchangeRates.fetchedAtMs < EXCHANGE_RATES_TTL_MS) {
+    return { entry: cachedExchangeRates, stale: false };
+  }
+
+  if (!pendingRatesFetch) {
+    pendingRatesFetch = (async () => {
+      const configuredUrl = (process.env.EXCHANGE_RATES_URL || '').trim();
+      const targetUrl = configuredUrl || 'https://open.er-api.com/v6/latest/USD';
+      const parsedUrl = new URL(targetUrl);
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        throw new Error('Invalid EXCHANGE_RATES_URL protocol');
+      }
+
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      const apiKey = (process.env.EXCHANGE_RATES_API_KEY || '').trim();
+      if (apiKey) {
+        headers['Authorization'] = `Bearer ${apiKey}`;
+        headers['apikey'] = apiKey;
+      }
+
+      const upstream = await fetch(parsedUrl.toString(), {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!upstream.ok) {
+        throw new Error(`Exchange rates upstream failed: ${upstream.status}`);
+      }
+      const payload = (await upstream.json()) as {
+        rates?: Record<string, unknown>;
+        conversion_rates?: Record<string, unknown>;
+      };
+      const rawRates = payload.rates ?? payload.conversion_rates;
+      if (!rawRates || typeof rawRates !== 'object') {
+        throw new Error('Exchange rates payload missing rates object');
+      }
+
+      const sanitized: Record<string, number> = { USD: 1 };
+      for (const [code, val] of Object.entries(rawRates)) {
+        if (/^[A-Z]{3}$/.test(code) && typeof val === 'number' && Number.isFinite(val) && val > 0) {
+          sanitized[code] = val;
+        }
+      }
+      if (!sanitized[BASE_PLAN_CURRENCY]) {
+        throw new Error(`Exchange rates payload missing ${BASE_PLAN_CURRENCY}`);
+      }
+
+      const nextEntry: CachedExchangeRates = {
+        rates: sanitized,
+        updatedAt: new Date().toISOString(),
+        fetchedAtMs: Date.now(),
+      };
+      cachedExchangeRates = nextEntry;
+      return nextEntry;
+    })().finally(() => {
+      pendingRatesFetch = null;
+    });
+  }
+
+  try {
+    const entry = await pendingRatesFetch;
+    return { entry, stale: false };
+  } catch (err) {
+    if (cachedExchangeRates) {
+      console.warn('[rates] serving stale cached exchange rates:', err);
+      return { entry: cachedExchangeRates, stale: true };
+    }
+    throw err;
+  }
+}
+
+app.get('/api/public/rates', async (req, res) => {
+  try {
+    const { entry, stale } = await fetchExchangeRatesWithCache();
+    const country = extractVisitorCountryCode(req);
+    const preferred = currencyFromCountry(country);
+    const detectedCurrency = entry.rates[preferred] ? preferred : 'USD';
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.json({
+      base: 'USD',
+      planBaseCurrency: BASE_PLAN_CURRENCY,
+      rates: entry.rates,
+      detectedCurrency,
+      updatedAt: entry.updatedAt,
+      stale,
+    });
+  } catch (err) {
+    console.warn('[rates] unavailable:', err);
+    return res.status(503).json({ error: 'Exchange rates unavailable' });
+  }
 });
 
 // Auth endpoints
