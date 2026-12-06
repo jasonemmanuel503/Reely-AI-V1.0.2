@@ -908,6 +908,7 @@ export const VideoStudioView: React.FC<{
         remaining: number | null;
       }>('/api/ai/enhance-prompt', {
         method: 'POST',
+        timeoutMs: 60_000,
         body: JSON.stringify({
           prompt: prompt.trim(),
           orientation,
@@ -1127,6 +1128,7 @@ export const VideoStudioView: React.FC<{
         };
       }>('/api/videos/plan', {
         method: 'POST',
+        timeoutMs: 120_000,
         body: JSON.stringify({
           prompt: trimmedPrompt,
           tier,
@@ -1221,6 +1223,7 @@ export const VideoStudioView: React.FC<{
         `/api/videos/plan/${encodeURIComponent(draftPlan.id)}`,
         {
           method: 'PATCH',
+          timeoutMs: 60_000,
           body: JSON.stringify({
             mode: videoMode,
             title: editedTitle.trim() || undefined,
@@ -1377,6 +1380,7 @@ export const VideoStudioView: React.FC<{
         balance: CreditBalance;
       }>('/api/videos', {
         method: 'POST',
+        timeoutMs: 90_000,
         body: JSON.stringify({
           request_id: requestIdRef.current,
           ...(usePlanId
@@ -1459,6 +1463,7 @@ export const VideoStudioView: React.FC<{
         balance: CreditBalance;
       }>(`/api/videos/${detail.id}/retry`, {
         method: 'POST',
+        timeoutMs: 45_000,
         body: JSON.stringify({}),
       });
       onBalanceChange(res.balance);
@@ -1527,6 +1532,7 @@ export const VideoStudioView: React.FC<{
         balance: CreditBalance;
       }>(`/api/videos/${detail.id}/clips/${regenModalClip.clip_index}/regenerate`, {
         method: 'POST',
+        timeoutMs: 180_000,
         body: JSON.stringify({
           prompt: trimmedPrompt,
           ...(regenQuote.isStoryMode
@@ -1626,6 +1632,7 @@ export const VideoStudioView: React.FC<{
         balance: CreditBalance;
       }>(`/api/videos/${detail.id}/scenes/${regenModalScene.scene_index}/regenerate`, {
         method: 'POST',
+        timeoutMs: 120_000,
         body: JSON.stringify({
           prompt: trimmedPrompt,
           sfx_prompt: trimmedSfx,

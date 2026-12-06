@@ -483,6 +483,7 @@ export const PipelineProgress: React.FC<{
     try {
       await apiFetch(`/api/videos/${projectId}/retry`, {
         method: 'POST',
+        timeoutMs: 45_000,
         body: JSON.stringify({}),
       });
       setStoppedSceneSummary(null);
@@ -520,7 +521,7 @@ export const PipelineProgress: React.FC<{
     setRetryErrorCustom(null);
     setRetrying(true);
     try {
-      await apiFetch(`/api/projects/${projectId}/retry`, { method: 'POST' });
+      await apiFetch(`/api/projects/${projectId}/retry`, { method: 'POST', timeoutMs: 45_000 });
       setStreamVersion((v) => v + 1);
     } catch (err) {
       setRetryErrorKey(err instanceof ApiError ? err.errorKey : 'pipeline.errorGeneric');
@@ -542,6 +543,7 @@ export const PipelineProgress: React.FC<{
         jobId: string;
       }>(`/api/projects/${projectId}/generation/resume`, {
         method: 'POST',
+        timeoutMs: 45_000,
         body: JSON.stringify(confirmExtra ? { confirm_extra_cost: true } : {}),
       });
       setConfirmExtraCost(null);

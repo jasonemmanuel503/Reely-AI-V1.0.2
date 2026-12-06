@@ -68,6 +68,7 @@
     "heroCtaSecondary": "Watch demo",
     "studioFallbackPrompt": "A calm 30-second story about starting over…",
     "studioGenerate": "Generate",
+    "studioFramesBack": "Frames",
     "playerPlay": "Play caption preview",
     "playerPause": "Pause caption preview",
     "playerSelectReelAria": "Select showcase video {title}",

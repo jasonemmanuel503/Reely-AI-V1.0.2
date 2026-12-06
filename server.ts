@@ -94,6 +94,7 @@ import {
   logSupabaseMissingBanner,
   parseStorageRef,
   resolveSignedUrl,
+  SupabaseNotConfiguredError,
   uploadBufferToStorage,
 } from './server/supabase.ts';
 import {
@@ -643,6 +644,24 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
     }
     next();
   });
+}
+
+function handleRouteError(
+  res: Response,
+  logTag: string,
+  err: unknown,
+  fallbackErrorKey = 'pipeline.errorGeneric',
+) {
+  if (err instanceof SupabaseNotConfiguredError) {
+    return res.status(503).json({
+      code: 'SUPABASE_NOT_CONFIGURED',
+      errorKey: 'errors.supabaseNotConfigured',
+      missing: err.missing,
+    });
+  }
+  console.error(`[${logTag}]`, err);
+  if (res.headersSent) return;
+  return res.status(500).json({ errorKey: fallbackErrorKey, code: 'SERVER_ERROR' });
 }
 
 function writeAudit(actorId: string, action: string, targetType: string, targetId: string, reason: string, meta: Record<string, unknown> = {}) {
@@ -1625,34 +1644,34 @@ app.post('/api/ai/enhance-prompt', requireAuth, rateLimitByUser(12), async (req,
     return res.status(400).json({ errorKey: 'video.enhancePromptTooShort' });
   }
 
-  const settings = getVideoPricingSettings();
-  if (!settings.video_enabled && user.role !== 'admin') {
-    return res.status(403).json({ errorKey: 'video.disabled' });
-  }
-
-  const mod = await moderateVideoPrompt(parsed.data.prompt);
-  if (!mod.allowed) {
-    return res.status(400).json({
-      errorKey: mod.reasonKey || 'pipeline.errorModeration',
-      retryable: mod.retryable,
-      error: mod.message,
-    });
-  }
-
-  const balance = getUserCreditBalance(user.id);
-  const accountTier = getAccountTier(balance);
-  const usageBefore = getPromptEnhanceUsage(user.id, accountTier);
-  if (!usageBefore.allowed) {
-    return res.status(429).json({
-      errorKey: 'video.enhanceCapReached',
-      upgradeReason: 'enhance_prompt_cap',
-      used: usageBefore.used,
-      limit: usageBefore.limit,
-      remaining: 0,
-    });
-  }
-
   try {
+    const settings = getVideoPricingSettings();
+    if (!settings.video_enabled && user.role !== 'admin') {
+      return res.status(403).json({ errorKey: 'video.disabled' });
+    }
+
+    const mod = await moderateVideoPrompt(parsed.data.prompt);
+    if (!mod.allowed) {
+      return res.status(400).json({
+        errorKey: mod.reasonKey || 'pipeline.errorModeration',
+        retryable: mod.retryable,
+        error: mod.message,
+      });
+    }
+
+    const balance = getUserCreditBalance(user.id);
+    const accountTier = getAccountTier(balance);
+    const usageBefore = getPromptEnhanceUsage(user.id, accountTier);
+    if (!usageBefore.allowed) {
+      return res.status(429).json({
+        errorKey: 'video.enhanceCapReached',
+        upgradeReason: 'enhance_prompt_cap',
+        used: usageBefore.used,
+        limit: usageBefore.limit,
+        remaining: 0,
+      });
+    }
+
     const geminiAccountTier = resolveGeminiAccountTier(balance, settings);
     const result = await enhanceVideoPrompt({
       prompt: parsed.data.prompt,
@@ -2215,12 +2234,12 @@ app.post('/api/characters/from-upload', requireAuth, async (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ errorKey: 'library.characterValidationError' });
 
-  const uploadRow = await getUploadRow(parsed.data.upload_id, user.id);
-  if (!uploadRow || uploadRow.kind !== 'image' || uploadRow.status !== 'ready' || !uploadRow.rights_confirmed) {
-    return res.status(400).json({ errorKey: 'uploads.failed' });
-  }
-
   try {
+    const uploadRow = await getUploadRow(parsed.data.upload_id, user.id);
+    if (!uploadRow || uploadRow.kind !== 'image' || uploadRow.status !== 'ready' || !uploadRow.rights_confirmed) {
+      return res.status(400).json({ errorKey: 'uploads.failed' });
+    }
+
     const buffer = await downloadBufferFromStorage(uploadRow.storage_bucket, uploadRow.storage_path);
     if (!buffer || buffer.length === 0) {
       return res.status(400).json({ errorKey: 'uploads.failed' });
@@ -2255,8 +2274,7 @@ app.post('/api/characters/from-upload', requireAuth, async (req, res) => {
     const created = db.prepare('SELECT * FROM characters WHERE id = ?').get(id) as Record<string, unknown>;
     res.json(await hydrateCharacterRow(created));
   } catch (err) {
-    console.error('[characters:from-upload]', err);
-    res.status(500).json({ errorKey: 'library.characterError' });
+    return handleRouteError(res, 'characters:from-upload', err, 'library.characterError');
   }
 });
 
@@ -3254,6 +3272,7 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ errorKey: 'pipeline.errorGeneric' });
 
+  try {
   const d = parsed.data;
   const isCustomNarration = d.narration_source === 'custom';
   const isNoVoice = d.narration_source === 'none';
@@ -3708,6 +3727,9 @@ app.post('/api/projects', requireAuth, rateLimit(10), async (req, res) => {
     balance: getUserCreditBalance(user.id),
     deduplicated: false,
   });
+  } catch (err) {
+    return handleRouteError(res, 'projects:create', err);
+  }
 });
 
 // Talking Avatar Studio — standalone quote, creation, and regeneration endpoints
@@ -3801,6 +3823,7 @@ app.post('/api/avatar-clips', requireAuth, rateLimit(12), async (req, res) => {
     return res.status(400).json({ errorKey: 'avatarStudio.validationError' });
   }
 
+  try {
   const d = parsed.data;
   if (!d.lipsync_consent_confirmed) {
     return res.status(400).json({ errorKey: 'wizard.lipsyncConsentRequired' });
@@ -4050,6 +4073,9 @@ app.post('/api/avatar-clips', requireAuth, rateLimit(12), async (req, res) => {
     quote,
     deduplicated: outcome.deduplicated,
   });
+  } catch (err) {
+    return handleRouteError(res, 'avatar-clips:create', err);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -4431,6 +4457,7 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
     return res.status(400).json({ errorKey: 'pipeline.errorGeneric' });
   }
 
+  try {
   const d = parsed.data;
   const settings = getVideoPricingSettings();
   if (!settings.video_enabled && user.role !== 'admin') {
@@ -4637,17 +4664,24 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
 
   let verifiedSourceUploadId: string | null = null;
   let initialThumbnailRef = '';
-  if (d.source_upload_id) {
+
+  const verifySourceUploadTask = async (): Promise<
+    | { ok: true; uploadId: string | null; thumbnailRef: string }
+    | { ok: false; status: number; body: Record<string, unknown> }
+  > => {
+    if (!d.source_upload_id) {
+      return { ok: true, uploadId: null, thumbnailRef: '' };
+    }
     const uploadRow = await getUploadRow(d.source_upload_id, user.id);
     if (!uploadRow || uploadRow.kind !== 'image' || uploadRow.status !== 'ready') {
-      return res.status(400).json({ errorKey: 'uploads.failed' });
+      return { ok: false, status: 400, body: { errorKey: 'uploads.failed' } };
     }
     const imageBuffer = await downloadBufferFromStorage(
       uploadRow.storage_bucket,
       uploadRow.storage_path,
     ).catch(() => null);
     if (!imageBuffer || imageBuffer.length === 0) {
-      return res.status(400).json({ errorKey: 'uploads.failed' });
+      return { ok: false, status: 400, body: { errorKey: 'uploads.failed' } };
     }
     const safety = await inspectUploadedImageForVideo({
       imageBuffer,
@@ -4655,28 +4689,56 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
       rightsConfirmed: d.rights_confirmed ?? Boolean(uploadRow.rights_confirmed),
     });
     if (!safety.allowed) {
-      return res.status(400).json({
-        errorKey: safety.retryable ? 'uploads.tryAgain' : 'uploads.failed',
-        code: safety.code,
-        retryable: safety.retryable,
-        error: safety.reason,
-      });
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          errorKey: safety.retryable ? 'uploads.tryAgain' : 'uploads.failed',
+          code: safety.code,
+          retryable: safety.retryable,
+          error: safety.reason,
+        },
+      };
     }
-    verifiedSourceUploadId = uploadRow.id;
-    initialThumbnailRef = `storage://${uploadRow.storage_bucket}/${uploadRow.storage_path}`;
-  }
+    return {
+      ok: true,
+      uploadId: uploadRow.id,
+      thumbnailRef: `storage://${uploadRow.storage_bucket}/${uploadRow.storage_path}`,
+    };
+  };
 
-  // Moderate prompt if not already created/edited via a moderated plan
-  if (!hydratedPlan) {
+  const moderatePromptTask = async (): Promise<
+    | { ok: true }
+    | { ok: false; status: number; body: Record<string, unknown> }
+  > => {
+    if (hydratedPlan) return { ok: true };
     const mod = await moderateVideoPrompt(effectivePrompt);
     if (!mod.allowed) {
-      return res.status(400).json({
-        errorKey: mod.reasonKey || 'pipeline.errorModeration',
-        retryable: mod.retryable,
-        error: mod.message,
-      });
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          errorKey: mod.reasonKey || 'pipeline.errorModeration',
+          retryable: mod.retryable,
+          error: mod.message,
+        },
+      };
     }
+    return { ok: true };
+  };
+
+  const [sourceResult, modResult] = await Promise.all([
+    verifySourceUploadTask(),
+    moderatePromptTask(),
+  ]);
+  if (!sourceResult.ok) {
+    return res.status(sourceResult.status).json(sourceResult.body);
   }
+  if (!modResult.ok) {
+    return res.status(modResult.status).json(modResult.body);
+  }
+  verifiedSourceUploadId = sourceResult.uploadId;
+  initialThumbnailRef = sourceResult.thumbnailRef;
 
   const narrationCharacters = hydratedPlan && narrationEnabled
     ? hydratedPlan.plan.scenes.reduce((sum, s) => sum + s.narration_text.trim().length, 0)
@@ -5203,6 +5265,9 @@ app.post('/api/videos', requireAuth, rateLimit(10), async (req, res) => {
     balance: getUserCreditBalance(user.id),
     deduplicated: outcome.deduplicated,
   });
+  } catch (err) {
+    return handleRouteError(res, 'videos:create', err);
+  }
 });
 
 app.get('/api/videos/:id', requireAuth, async (req, res) => {
@@ -5720,6 +5785,7 @@ app.post('/api/avatar-clips/:id/regenerate', requireAuth, rateLimit(10), async (
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ errorKey: 'avatarStudio.validationError' });
 
+  try {
   const project = db
     .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
     .get(req.params.id, user.id) as Record<string, any> | undefined;
@@ -5822,6 +5888,9 @@ app.post('/api/avatar-clips/:id/regenerate', requireAuth, rateLimit(10), async (
     balance: getUserCreditBalance(user.id),
     quote,
   });
+  } catch (err) {
+    return handleRouteError(res, 'avatar-clips:regenerate', err);
+  }
 });
 
 app.post('/api/projects/:id/mark-seen', requireAuth, (req, res) => {
@@ -5895,52 +5964,58 @@ app.post('/api/projects/:id/generation/resume', requireAuth, rateLimit(10), asyn
 
 app.post('/api/projects/:id/retry', requireAuth, async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
-  const project = db.prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?').get(req.params.id, user.id) as
-    | {
-        id: string;
-        credits_quoted: number;
-        status: string;
-      }
-    | undefined;
-  if (!project || project.status === 'creating' || hasActiveJobForProject(project.id)) {
-    return res.status(409).json({ errorKey: 'reel.deleteWhileCreatingError' });
-  }
+  try {
+    const project = db.prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?').get(req.params.id, user.id) as
+      | {
+          id: string;
+          credits_quoted: number;
+          status: string;
+        }
+      | undefined;
+    if (!project || project.status === 'creating' || hasActiveJobForProject(project.id)) {
+      return res.status(409).json({ errorKey: 'reel.deleteWhileCreatingError' });
+    }
 
-  if (project.status === 'ready' && req.body?.confirm_overwrite !== true) {
-    return res.status(409).json({
-      errorKey: 'reel.retryConfirmOverwrite',
-      requiresConfirm: true,
+    if (project.status === 'ready' && req.body?.confirm_overwrite !== true) {
+      return res.status(409).json({
+        errorKey: 'reel.retryConfirmOverwrite',
+        requiresConfirm: true,
+      });
+    }
+
+    const jobId = crypto.randomUUID();
+    const reserved = reserveCredits(user.id, project.credits_quoted, project.id, jobId);
+    if (!reserved.ok) {
+      return res.status(402).json({
+        errorKey: 'wizard.insufficientTitle',
+        needed: project.credits_quoted,
+        available: reserved.available,
+      });
+    }
+
+    // Delete prior storage assets before retrying (best effort so transient storage blips do not strand reserved credits)
+    await deleteStorageObjects(getProjectMediaRefs(project.id)).catch((err) => {
+      console.warn('[projects:retry] prior storage cleanup warning:', err);
     });
-  }
 
-  const jobId = crypto.randomUUID();
-  const reserved = reserveCredits(user.id, project.credits_quoted, project.id, jobId);
-  if (!reserved.ok) {
-    return res.status(402).json({
-      errorKey: 'wizard.insufficientTitle',
-      needed: project.credits_quoted,
-      available: reserved.available,
+    const existingSceneCount = (
+      db.prepare('SELECT COUNT(*) as c FROM scenes WHERE project_id = ?').get(project.id) as { c: number }
+    ).c;
+
+    const now = new Date().toISOString();
+    db.prepare("UPDATE projects SET status = 'creating', updated_at = ? WHERE id = ?").run(now, project.id);
+    db.prepare(
+      `INSERT INTO jobs (id, project_id, kind, type, status, current_step, message_key, progress_pct, progress, completed_units, total_units, attempts, created_at, updated_at)
+       VALUES (?, ?, 'generate_reel', 'generate_reel', 'queued', 'validate', 'pipeline.step_validate', 5, 5, 0, ?, 1, ?, ?)`
+    ).run(jobId, project.id, existingSceneCount, now, now);
+
+    setImmediate(() => {
+      void runGenerateReelJob(project.id, jobId);
     });
+    res.json({ ok: true, jobId, balance: getUserCreditBalance(user.id) });
+  } catch (err) {
+    return handleRouteError(res, 'projects:retry', err);
   }
-
-  // Delete prior storage assets before retrying
-  await deleteStorageObjects(getProjectMediaRefs(project.id));
-
-  const existingSceneCount = (
-    db.prepare('SELECT COUNT(*) as c FROM scenes WHERE project_id = ?').get(project.id) as { c: number }
-  ).c;
-
-  const now = new Date().toISOString();
-  db.prepare("UPDATE projects SET status = 'creating', updated_at = ? WHERE id = ?").run(now, project.id);
-  db.prepare(
-    `INSERT INTO jobs (id, project_id, kind, type, status, current_step, message_key, progress_pct, progress, completed_units, total_units, attempts, created_at, updated_at)
-     VALUES (?, ?, 'generate_reel', 'generate_reel', 'queued', 'validate', 'pipeline.step_validate', 5, 5, 0, ?, 1, ?, ?)`
-  ).run(jobId, project.id, existingSceneCount, now, now);
-
-  setImmediate(() => {
-    void runGenerateReelJob(project.id, jobId);
-  });
-  res.json({ ok: true, jobId, balance: getUserCreditBalance(user.id) });
 });
 
 app.patch('/api/projects/:id', requireAuth, (req, res) => {
@@ -6350,20 +6425,24 @@ app.post('/api/projects/:id/scenes/:sceneId/regenerate', requireAuth, async (req
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ errorKey: 'reel.actionError' });
 
-  const result = await regenerateSingleScene({
-    projectId: req.params.id,
-    sceneId: req.params.sceneId,
-    userId: user.id,
-    narrationText: parsed.data.narration_text,
-    regenerateVisual: parsed.data.regenerate_visual,
-    regenerateVoice: parsed.data.regenerate_voice,
-  });
+  try {
+    const result = await regenerateSingleScene({
+      projectId: req.params.id,
+      sceneId: req.params.sceneId,
+      userId: user.id,
+      narrationText: parsed.data.narration_text,
+      regenerateVisual: parsed.data.regenerate_visual,
+      regenerateVoice: parsed.data.regenerate_voice,
+    });
 
-  if (!result.ok) {
-    return res.status(result.needed ? 402 : 400).json(result);
+    if (!result.ok) {
+      return res.status(result.needed ? 402 : 400).json(result);
+    }
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), req.params.id);
+    res.json({ ok: true, cost: result.cost, balance: getUserCreditBalance(user.id) });
+  } catch (err) {
+    return handleRouteError(res, 'projects:scenes:regenerate', err, 'reel.actionError');
   }
-  db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), req.params.id);
-  res.json({ ok: true, cost: result.cost, balance: getUserCreditBalance(user.id) });
 });
 
 app.post('/api/projects/:id/scenes/:sceneId/sfx/regenerate', requireAuth, rateLimit(10), async (req, res) => {
@@ -6374,31 +6453,35 @@ app.post('/api/projects/:id/scenes/:sceneId/sfx/regenerate', requireAuth, rateLi
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ errorKey: 'reel.actionError' });
 
-  const result = await regenerateSceneSfx({
-    projectId: req.params.id,
-    sceneId: req.params.sceneId,
-    userId: user.id,
-    sfxPrompt: parsed.data.sfx_prompt,
-  });
+  try {
+    const result = await regenerateSceneSfx({
+      projectId: req.params.id,
+      sceneId: req.params.sceneId,
+      userId: user.id,
+      sfxPrompt: parsed.data.sfx_prompt,
+    });
 
-  if (!result.ok) {
-    const statusCode = result.needed ? 402 : 400;
-    return res.status(statusCode).json({
-      ...result,
+    if (!result.ok) {
+      const statusCode = result.needed ? 402 : 400;
+      return res.status(statusCode).json({
+        ...result,
+        balance: getUserCreditBalance(user.id),
+      });
+    }
+
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), req.params.id);
+    const signedSfxUrl = await resolveSignedUrl(result.sfx_url, 3600).catch(() => result.sfx_url);
+    res.json({
+      ok: true,
+      cost: result.cost,
+      sfx_prompt: result.sfx_prompt,
+      sfx_duration_ms: result.sfx_duration_ms,
+      sfx_url: signedSfxUrl,
       balance: getUserCreditBalance(user.id),
     });
+  } catch (err) {
+    return handleRouteError(res, 'projects:scenes:sfx:regenerate', err, 'reel.actionError');
   }
-
-  db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), req.params.id);
-  const signedSfxUrl = await resolveSignedUrl(result.sfx_url, 3600).catch(() => result.sfx_url);
-  res.json({
-    ok: true,
-    cost: result.cost,
-    sfx_prompt: result.sfx_prompt,
-    sfx_duration_ms: result.sfx_duration_ms,
-    sfx_url: signedSfxUrl,
-    balance: getUserCreditBalance(user.id),
-  });
 });
 
 app.post('/api/projects/:id/scenes/:sceneId/lipsync/regenerate', requireAuth, rateLimit(8), async (req, res) => {
@@ -6410,30 +6493,34 @@ app.post('/api/projects/:id/scenes/:sceneId/lipsync/regenerate', requireAuth, ra
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ errorKey: 'reel.actionError' });
 
-  const result = await regenerateSceneLipSync({
-    projectId: req.params.id,
-    sceneId: req.params.sceneId,
-    userId: user.id,
-    lipsyncModel: parsed.data.lipsync_model,
-    consentConfirmed: parsed.data.consent_confirmed,
-  });
+  try {
+    const result = await regenerateSceneLipSync({
+      projectId: req.params.id,
+      sceneId: req.params.sceneId,
+      userId: user.id,
+      lipsyncModel: parsed.data.lipsync_model,
+      consentConfirmed: parsed.data.consent_confirmed,
+    });
 
-  if (!result.ok) {
-    const statusCode = result.needed ? 402 : 400;
-    return res.status(statusCode).json({
-      ...result,
+    if (!result.ok) {
+      const statusCode = result.needed ? 402 : 400;
+      return res.status(statusCode).json({
+        ...result,
+        balance: getUserCreditBalance(user.id),
+      });
+    }
+
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), req.params.id);
+    res.json({
+      ok: true,
+      cost: result.cost,
+      duration_s: result.durationSec,
+      model_id: result.modelId,
       balance: getUserCreditBalance(user.id),
     });
+  } catch (err) {
+    return handleRouteError(res, 'projects:scenes:lipsync:regenerate', err, 'reel.actionError');
   }
-
-  db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), req.params.id);
-  res.json({
-    ok: true,
-    cost: result.cost,
-    duration_s: result.durationSec,
-    model_id: result.modelId,
-    balance: getUserCreditBalance(user.id),
-  });
 });
 
 async function hydrateJobRow(
@@ -6683,71 +6770,75 @@ app.delete('/api/push/subscribe', requireAuth, (req, res) => {
 // Start a server-side MP4 render job (idempotent if one is already active)
 app.post('/api/projects/:id/render', requireAuth, rateLimit(10), async (req, res) => {
   const user = (req as Request & { user: AuthedUser }).user;
-  const project = db
-    .prepare('SELECT id, user_id, status, length_tier FROM projects WHERE id = ? AND user_id = ?')
-    .get(req.params.id, user.id) as
-    | { id: string; user_id: string; status: string; length_tier: number }
-    | undefined;
+  try {
+    const project = db
+      .prepare('SELECT id, user_id, status, length_tier FROM projects WHERE id = ? AND user_id = ?')
+      .get(req.params.id, user.id) as
+      | { id: string; user_id: string; status: string; length_tier: number }
+      | undefined;
 
-  if (!project) return res.status(404).json({ errorKey: 'reel.loadError' });
-  if (project.status !== 'ready') {
-    return res.status(409).json({ errorKey: 'reel.loadError' });
-  }
+    if (!project) return res.status(404).json({ errorKey: 'reel.loadError' });
+    if (project.status !== 'ready') {
+      return res.status(409).json({ errorKey: 'reel.loadError' });
+    }
 
-  if (hasActiveJobForProject(project.id, 'render_video')) {
-    const activeJob = db
-      .prepare(
-        "SELECT * FROM jobs WHERE project_id = ? AND (type = 'render_video' OR kind = 'render_video') AND status IN ('queued', 'running') ORDER BY created_at DESC LIMIT 1"
-      )
-      .get(project.id) as Record<string, unknown> | undefined;
-    return res.json({
-      alreadyActive: true,
-      jobId: activeJob ? String(activeJob.id) : null,
-      job: activeJob ? await hydrateJobRow(activeJob) : null,
-      cost: 0,
-      balance: getUserCreditBalance(user.id),
-    });
-  }
-
-  const sceneCount = (
-    db.prepare('SELECT COUNT(*) as c FROM scenes WHERE project_id = ?').get(project.id) as { c: number }
-  ).c;
-  if (sceneCount === 0) {
-    return res.status(400).json({ errorKey: 'reel.loadError' });
-  }
-
-  const cost = getRenderCreditCost(Number(project.length_tier || 60), getPriceMap());
-  const jobId = crypto.randomUUID();
-  if (cost > 0) {
-    const reserved = reserveCredits(user.id, cost, project.id, jobId);
-    if (!reserved.ok) {
-      return res.status(402).json({
-        errorKey: 'wizard.insufficientTitle',
-        upgradeReason: 'render_video',
-        needed: cost,
-        available: reserved.available,
+    if (hasActiveJobForProject(project.id, 'render_video')) {
+      const activeJob = db
+        .prepare(
+          "SELECT * FROM jobs WHERE project_id = ? AND (type = 'render_video' OR kind = 'render_video') AND status IN ('queued', 'running') ORDER BY created_at DESC LIMIT 1"
+        )
+        .get(project.id) as Record<string, unknown> | undefined;
+      return res.json({
+        alreadyActive: true,
+        jobId: activeJob ? String(activeJob.id) : null,
+        job: activeJob ? await hydrateJobRow(activeJob) : null,
+        cost: 0,
+        balance: getUserCreditBalance(user.id),
       });
     }
+
+    const sceneCount = (
+      db.prepare('SELECT COUNT(*) as c FROM scenes WHERE project_id = ?').get(project.id) as { c: number }
+    ).c;
+    if (sceneCount === 0) {
+      return res.status(400).json({ errorKey: 'reel.loadError' });
+    }
+
+    const cost = getRenderCreditCost(Number(project.length_tier || 60), getPriceMap());
+    const jobId = crypto.randomUUID();
+    if (cost > 0) {
+      const reserved = reserveCredits(user.id, cost, project.id, jobId);
+      if (!reserved.ok) {
+        return res.status(402).json({
+          errorKey: 'wizard.insufficientTitle',
+          upgradeReason: 'render_video',
+          needed: cost,
+          available: reserved.available,
+        });
+      }
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO jobs (id, project_id, kind, type, status, current_step, message_key, progress_pct, progress, completed_units, total_units, eta_seconds, meta_json, attempts, created_at, updated_at)
+       VALUES (?, ?, 'render_video', 'render_video', 'queued', 'render_prep', 'reel.renderStepSegments', 2, 2, 0, ?, NULL, ?, 1, ?, ?)`
+    ).run(jobId, project.id, sceneCount, JSON.stringify({ credits_reserved: cost }), now, now);
+
+    setImmediate(() => {
+      void runRenderVideoJob(project.id, jobId);
+    });
+
+    const createdRow = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId) as Record<string, unknown>;
+    res.json({
+      alreadyActive: false,
+      jobId,
+      job: await hydrateJobRow(createdRow),
+      cost,
+      balance: getUserCreditBalance(user.id),
+    });
+  } catch (err) {
+    return handleRouteError(res, 'projects:render', err, 'reel.actionError');
   }
-
-  const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO jobs (id, project_id, kind, type, status, current_step, message_key, progress_pct, progress, completed_units, total_units, eta_seconds, meta_json, attempts, created_at, updated_at)
-     VALUES (?, ?, 'render_video', 'render_video', 'queued', 'render_prep', 'reel.renderStepSegments', 2, 2, 0, ?, NULL, ?, 1, ?, ?)`
-  ).run(jobId, project.id, sceneCount, JSON.stringify({ credits_reserved: cost }), now, now);
-
-  setImmediate(() => {
-    void runRenderVideoJob(project.id, jobId);
-  });
-
-  const createdRow = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId) as Record<string, unknown>;
-  res.json({
-    alreadyActive: false,
-    jobId,
-    job: await hydrateJobRow(createdRow),
-    cost,
-    balance: getUserCreditBalance(user.id),
-  });
 });
 
 // Quote and add AI voiceover to an existing "no voice" reel from Reel Studio
@@ -6800,36 +6891,40 @@ app.post('/api/projects/:id/add-voice', requireAuth, rateLimit(10), async (req, 
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ errorKey: 'reel.actionError' });
 
-  const result = await addVoiceToProject({
-    projectId: req.params.id,
-    userId: user.id,
-    voiceId: parsed.data.voice_id,
-    voiceProvider: parsed.data.voice_provider,
-    premiumVoiceId: parsed.data.premium_voice_id,
-    voiceSpeed: parsed.data.voice_speed,
-    enableCaptions: parsed.data.enable_captions,
-    renderAfter: parsed.data.render_after,
-  });
-
-  if (!result.ok) {
-    return res.status(result.httpStatus).json({
-      ...result,
-      balance: getUserCreditBalance(user.id),
+  try {
+    const result = await addVoiceToProject({
+      projectId: req.params.id,
+      userId: user.id,
+      voiceId: parsed.data.voice_id,
+      voiceProvider: parsed.data.voice_provider,
+      premiumVoiceId: parsed.data.premium_voice_id,
+      voiceSpeed: parsed.data.voice_speed,
+      enableCaptions: parsed.data.enable_captions,
+      renderAfter: parsed.data.render_after,
     });
-  }
 
-  let renderJob: unknown = null;
-  if (result.renderJobId) {
-    const rRow = db.prepare('SELECT * FROM jobs WHERE id = ?').get(result.renderJobId) as Record<string, unknown> | undefined;
-    if (rRow) {
-      renderJob = await hydrateJobRow(rRow);
+    if (!result.ok) {
+      return res.status(result.httpStatus).json({
+        ...result,
+        balance: getUserCreditBalance(user.id),
+      });
     }
-  }
 
-  res.json({
-    ...result,
-    job: renderJob,
-  });
+    let renderJob: unknown = null;
+    if (result.renderJobId) {
+      const rRow = db.prepare('SELECT * FROM jobs WHERE id = ?').get(result.renderJobId) as Record<string, unknown> | undefined;
+      if (rRow) {
+        renderJob = await hydrateJobRow(rRow);
+      }
+    }
+
+    res.json({
+      ...result,
+      job: renderJob,
+    });
+  } catch (err) {
+    return handleRouteError(res, 'projects:add-voice', err, 'reel.actionError');
+  }
 });
 
 app.get('/api/render-jobs/:id', requireAuth, async (req, res) => {

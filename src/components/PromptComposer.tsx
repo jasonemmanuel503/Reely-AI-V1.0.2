@@ -438,6 +438,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           const audioBase64 = await blobToBase64(blob);
           const res = await apiFetch<{ text: string }>('/api/ai/transcribe', {
             method: 'POST',
+            timeoutMs: 60_000,
             body: JSON.stringify({
               audioBase64,
               mimeType: blobMime,
@@ -637,6 +638,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     try {
       const res = await apiFetch<{ ideas: IdeaSuggestion[] }>('/api/ai/idea-suggestions', {
         method: 'POST',
+        timeoutMs: 45_000,
         body: JSON.stringify({
           language_code: language,
           previous_ideas: shownIdeasHistoryRef.current.slice(-10),

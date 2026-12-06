@@ -15,6 +15,7 @@ import {
 } from '../shared/landingCurrency.ts';
 import { BrandMark } from './BrandMark.tsx';
 import { InfoHint } from './landing/InfoHint.tsx';
+import { ShowcaseCanvasPlayer, type ShowcaseCanvasReel } from './landing/ShowcaseCanvasPlayer.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { ModalSheet, SecondaryButton } from './ui/Primitives.tsx';
 import { StyleCoverPreview } from './ui/StyleCoverPreview.tsx';
@@ -68,6 +69,53 @@ interface RatesResponse {
 
 const SHOWCASE_TILE_TINTS = ['#FFD9C2', '#DCD7FF', '#FFE8A8', '#C9EFE2'];
 
+const BUNDLED_SHOWCASE_REELS: ShowcaseCanvasReel[] = [
+  {
+    id: 'show_1',
+    title: 'Silent Discipline',
+    niche_label: 'Motivation & Discipline',
+    style_label: 'Cinematic Film',
+    language_label: 'English',
+    duration_s: 60,
+    cover_url: '/src/assets/images/psych_scene_window_1795356673101.jpg',
+    hook_line: 'Nobody is coming to save your year.',
+    captions: ['Nobody is coming', 'to save your year.', 'Start before sunrise.', 'Keep the promise.'],
+  },
+  {
+    id: 'show_2',
+    title: 'The Corridor Lantern',
+    niche_label: 'Midnight Mystery',
+    style_label: 'Graphic Comic',
+    language_label: 'English',
+    duration_s: 60,
+    cover_url: '/src/assets/images/reel_sample_horror_1795353526303.jpg',
+    hook_line: 'The footsteps stopped when I locked the door.',
+    captions: ['The footsteps stopped', 'when I locked', 'the wooden door.', 'Then the lantern', 'lit by itself.'],
+  },
+  {
+    id: 'show_3',
+    title: 'Last Train Home',
+    niche_label: 'Emotional Storytelling',
+    style_label: 'Japanese Anime',
+    language_label: 'French',
+    duration_s: 60,
+    cover_url: '/src/assets/images/reel_sample_anime_1795353526457.jpg',
+    hook_line: 'Tu gardes toujours son dernier message.',
+    captions: ['Tu gardes toujours', 'son dernier message', 'tout en haut', 'de ton écran.'],
+  },
+  {
+    id: 'show_4',
+    title: 'Bridge Above the Mist',
+    niche_label: 'Character Fables',
+    style_label: 'Ink & Gold Epic',
+    language_label: 'English',
+    duration_s: 60,
+    cover_url: '/src/assets/images/reel_sample_chinese_epic_1795353526462.jpg',
+    hook_line: 'He crossed the bridge with an empty compass.',
+    captions: ['He crossed the bridge', 'above the mist', 'with nothing left', 'but patience.'],
+  },
+];
+
 function formatTimer(seconds: number): string {
   const safe = Math.max(0, Math.round(seconds));
   const mins = Math.floor(safe / 60);
@@ -103,6 +151,7 @@ export const LandingPage: React.FC<{
 
   const [activeShowcaseIdx, setActiveShowcaseIdx] = useState(0);
   const [captionIdx, setCaptionIdx] = useState(0);
+  const [demoCanvasOpen, setDemoCanvasOpen] = useState(false);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(true);
   const [failedShowcaseIds, setFailedShowcaseIds] = useState<Record<string, boolean>>({});
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -308,7 +357,12 @@ export const LandingPage: React.FC<{
     ScrollTrigger.refresh();
   }, [data, ratesData]);
 
-  const showcaseList = useMemo(() => (data?.showcase ?? []).slice(0, 4), [data?.showcase]);
+  const showcaseList = useMemo(() => {
+    const live = (data?.showcase ?? []).slice(0, 4);
+    if (live.length > 0) return live;
+    if (loadFailed) return BUNDLED_SHOWCASE_REELS;
+    return [];
+  }, [data?.showcase, loadFailed]);
   const safeShowcaseIdx = showcaseList.length > 0 ? activeShowcaseIdx % showcaseList.length : 0;
   const activeReel = showcaseList[safeShowcaseIdx];
   const activeCaptions = activeReel?.captions?.length
@@ -354,7 +408,9 @@ export const LandingPage: React.FC<{
   };
 
   const handleWatchDemo = () => {
+    setDemoCanvasOpen(true);
     setIsPreviewPlaying(true);
+    setCaptionIdx(0);
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     studioRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
   };
@@ -616,7 +672,7 @@ export const LandingPage: React.FC<{
           </div>
 
           <div className="landing-w landing-hero">
-            <div data-reveal style={{ position: 'relative', zIndex: 1 }}>
+            <div className="landing-hero-copy" data-reveal style={{ position: 'relative', zIndex: 1 }}>
               <span className="landing-pill">{t('landing.heroPill')}</span>
               <h1>{t('landing.heroTitle')}</h1>
               <p className="landing-lead">{t('landing.heroSubtitle')}</p>
@@ -652,7 +708,21 @@ export const LandingPage: React.FC<{
                 </button>
               </div>
 
-              {showcaseList.length > 0 ? (
+              {demoCanvasOpen ? (
+                <ShowcaseCanvasPlayer
+                  reels={showcaseList.length > 0 ? showcaseList : BUNDLED_SHOWCASE_REELS}
+                  activeIdx={safeShowcaseIdx}
+                  playing={isPreviewPlaying}
+                  captionIdx={captionIdx}
+                  onSelectReel={(idx) => {
+                    setActiveShowcaseIdx(idx);
+                    setCaptionIdx(0);
+                    setIsPreviewPlaying(true);
+                  }}
+                  onCloseCanvas={() => setDemoCanvasOpen(false)}
+                  closeLabel={t('landing.studioFramesBack')}
+                />
+              ) : showcaseList.length > 0 ? (
                 <div className="landing-scenes">
                   {showcaseList.map((item, idx) => {
                     const isActive = idx === safeShowcaseIdx;
@@ -667,6 +737,8 @@ export const LandingPage: React.FC<{
                         onClick={() => {
                           setActiveShowcaseIdx(idx);
                           setCaptionIdx(0);
+                          setDemoCanvasOpen(true);
+                          setIsPreviewPlaying(true);
                         }}
                         aria-label={t('landing.playerSelectReelAria', { title: item.title })}
                         className={`landing-sc ${isActive ? 'is-active' : ''}`}
@@ -677,17 +749,11 @@ export const LandingPage: React.FC<{
                         {item.cover_url && !tileFailed && (
                           <img
                             src={item.cover_url}
-                            alt={item.title}
+                            alt=""
                             referrerPolicy="no-referrer"
                             onError={() =>
                               setFailedShowcaseIds((prev) => ({ ...prev, [item.id]: true }))
                             }
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              objectFit: 'cover',
-                              display: 'block',
-                            }}
                           />
                         )}
                         {tileCaption && <em>{tileCaption}</em>}
@@ -695,7 +761,7 @@ export const LandingPage: React.FC<{
                     );
                   })}
                 </div>
-              ) : !loadFailed ? (
+              ) : (
                 <div className="landing-scenes" aria-hidden="true">
                   {[0, 1, 2, 3].map((k) => (
                     <div
@@ -704,31 +770,23 @@ export const LandingPage: React.FC<{
                     />
                   ))}
                 </div>
-              ) : (
-                <div
-                  className="landing-scenes"
-                  aria-hidden="true"
-                >
-                  {SHOWCASE_TILE_TINTS.map((bg, idx) => (
-                    <div
-                      key={bg}
-                      className="landing-sc"
-                      style={{ backgroundColor: bg }}
-                    >
-                      <em>{idx === 0 ? t('landing.studioFallbackPrompt') : t('landing.productReelsTitle')}</em>
-                    </div>
-                  ))}
-                </div>
               )}
 
               <div className="landing-tl">
                 <button
                   type="button"
                   className="landing-tl-btn"
-                  onClick={() => setIsPreviewPlaying((p) => !p)}
-                  aria-label={isPreviewPlaying ? t('landing.playerPause') : t('landing.playerPlay')}
+                  onClick={() => {
+                    if (!demoCanvasOpen) {
+                      setDemoCanvasOpen(true);
+                      setIsPreviewPlaying(true);
+                    } else {
+                      setIsPreviewPlaying((p) => !p);
+                    }
+                  }}
+                  aria-label={isPreviewPlaying && demoCanvasOpen ? t('landing.playerPause') : t('landing.playerPlay')}
                 >
-                  {isPreviewPlaying ? (
+                  {isPreviewPlaying && demoCanvasOpen ? (
                     <Pause className="w-3 h-3 fill-current" />
                   ) : (
                     <Play className="w-3 h-3 fill-current ml-0.5" />
@@ -1355,7 +1413,7 @@ export const LandingPage: React.FC<{
               </a>
             )}
           </nav>
-          <span>{t('landing.footerCopy')}</span>
+          <span className="landing-footer-copy">{t('landing.footerCopy')}</span>
         </div>
       </footer>
 

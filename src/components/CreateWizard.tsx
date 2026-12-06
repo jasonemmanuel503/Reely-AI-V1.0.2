@@ -1410,6 +1410,7 @@ export const CreateWizard: React.FC<{
     try {
       const res = await apiFetch<ClassifyNicheResponse>('/api/ai/classify-niche', {
         method: 'POST',
+        timeoutMs: 45_000,
         body: JSON.stringify({
           idea: trimmedIdea,
           ...(readyBriefs.length > 0 ? { attachment_briefs: readyBriefs } : {}),
@@ -1599,6 +1600,7 @@ export const CreateWizard: React.FC<{
       if (editingCharacterId) {
         const updated = await apiFetch<CharacterItem>(`/api/characters/${editingCharacterId}`, {
           method: 'PATCH',
+          timeoutMs: 60_000,
           body: JSON.stringify(payload),
         });
         onCharacterUpdated?.(updated);
@@ -1607,6 +1609,7 @@ export const CreateWizard: React.FC<{
       } else {
         const created = await apiFetch<CharacterItem>('/api/characters', {
           method: 'POST',
+          timeoutMs: 60_000,
           body: JSON.stringify(payload),
         });
         onCharacterAdded(created);
@@ -1806,6 +1809,7 @@ export const CreateWizard: React.FC<{
       const resolvedCustomNiche = !activeNiche && customNiche ? customNiche : null;
       const res = await apiFetch<{ projectId: string; balance: CreditBalance }>('/api/projects', {
         method: 'POST',
+        timeoutMs: 60_000,
         body: JSON.stringify({
           request_id: submitRequestIdRef.current,
           title: title.trim() || undefined,

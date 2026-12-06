@@ -912,6 +912,7 @@ export const TalkingAvatarStudioView: React.FC<{
 
       const created = await apiFetch<CharacterItem>('/api/characters', {
         method: 'POST',
+        timeoutMs: 60_000,
         body: JSON.stringify(bodyPayload),
       });
       onCharacterAdded(created);
@@ -987,6 +988,7 @@ export const TalkingAvatarStudioView: React.FC<{
     try {
       const created = await apiFetch<CharacterItem>('/api/characters/from-upload', {
         method: 'POST',
+        timeoutMs: 60_000,
         body: JSON.stringify({
           name: cleanName,
           upload_id: uploadedPhoto.id,
@@ -1034,6 +1036,7 @@ export const TalkingAvatarStudioView: React.FC<{
       } else {
         const ingestRes = await apiFetch<{ ingest: NarrationIngestItem }>('/api/narration/ingest', {
           method: 'POST',
+          timeoutMs: 45_000,
           body: JSON.stringify({
             upload_id: res.upload.id,
             language_code: reelLanguage,
@@ -1190,6 +1193,7 @@ export const TalkingAvatarStudioView: React.FC<{
         balance: CreditBalance;
       }>('/api/avatar-clips', {
         method: 'POST',
+        timeoutMs: 60_000,
         body: JSON.stringify({
           request_id: requestIdRef.current,
           title: clipTitle.trim() || undefined,
@@ -1256,6 +1260,7 @@ export const TalkingAvatarStudioView: React.FC<{
         balance: CreditBalance;
       }>(`/api/avatar-clips/${encodeURIComponent(activeClip.id)}/regenerate`, {
         method: 'POST',
+        timeoutMs: 60_000,
         body: JSON.stringify({
           lipsync_model: regenModel,
           lipsync_prompt: lipsyncPrompt.trim() || activeClip.lipsync_prompt || '',

@@ -44,7 +44,12 @@ import {
   getUploadRow,
   listMusicTracksForUser,
 } from '../store/supabaseStore.ts';
-import { deleteStorageObjects, downloadBufferFromStorage, parseStorageRef } from '../supabase.ts';
+import {
+  deleteStorageObjects,
+  downloadBufferFromStorage,
+  parseStorageRef,
+  SupabaseNotConfiguredError,
+} from '../supabase.ts';
 import { safeResolveMediaUrl } from '../store/sqliteStore.ts';
 import { markCreationDraftConverted } from '../store/creationDraftsStore.ts';
 import {
@@ -254,6 +259,40 @@ function getActiveUgcJobCount(userId: string): number {
   return Number(row?.c ?? 0);
 }
 
+function sendUgcAsyncRouteError(
+  res: Response,
+  logTag: string,
+  err: unknown,
+  fallbackError: string,
+) {
+  if (err instanceof SupabaseNotConfiguredError) {
+    return res.status(503).json({
+      code: 'SUPABASE_NOT_CONFIGURED',
+      errorKey: 'errors.supabaseNotConfigured',
+      missing: err.missing,
+      error: err.message,
+    });
+  }
+  console.error(`[${logTag}]`, err);
+  if (res.headersSent) return;
+  return res.status(500).json({
+    error: fallbackError,
+    errorKey: 'pipeline.errorGeneric',
+  });
+}
+
+function withUgcErrorBoundary(
+  logTag: string,
+  fallbackError: string,
+  handler: (req: Request, res: Response) => Promise<unknown>,
+): RequestHandler {
+  return (req, res) => {
+    void handler(req, res).catch((err) => {
+      sendUgcAsyncRouteError(res, logTag, err, fallbackError);
+    });
+  };
+}
+
 export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): void {
   const { requireAuth, requireAdmin, writeAudit } = deps;
   const downloadBuf = deps.downloadBufferFn ?? defaultDownloadStorage;
@@ -374,7 +413,7 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
   // -------------------------------------------------------------------
   // CRUD: List, Create, Get, Delete
   // -------------------------------------------------------------------
-  app.get('/api/ugc/ads', requireAuth, async (req, res) => {
+  app.get('/api/ugc/ads', requireAuth, withUgcErrorBoundary('ugc:list', 'Could not load UGC ads.', async (req, res) => {
     const user = getReqUser(req);
     const list = listUgcAdsForUser(user.id);
     const hydrated = await Promise.all(
@@ -394,9 +433,9 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       }),
     );
     res.json({ ads: hydrated });
-  });
+  }));
 
-  app.get('/api/ugc/ads/:id', requireAuth, async (req, res) => {
+  app.get('/api/ugc/ads/:id', requireAuth, withUgcErrorBoundary('ugc:get', 'Could not load UGC ad.', async (req, res) => {
     const user = getReqUser(req);
     const ad =
       getUgcAdById(req.params.id, user.id) ??
@@ -406,9 +445,9 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
     }
     const payload = await hydrateUgcAdPayload(ad, user.id);
     res.json(payload);
-  });
+  }));
 
-  app.post('/api/ugc/ads', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads', requireAuth, withUgcErrorBoundary('ugc:create', 'Could not create UGC ad.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -470,9 +509,9 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       saveUgcIdempotencyResult(user.id, 'create_ad', parsed.data.request_id, payload);
     }
     res.status(201).json(payload);
-  });
+  }));
 
-  app.delete('/api/ugc/ads/:id', requireAuth, async (req, res) => {
+  app.delete('/api/ugc/ads/:id', requireAuth, withUgcErrorBoundary('ugc:delete', 'Could not delete UGC ad.', async (req, res) => {
     const user = getReqUser(req);
     const ad = getUgcAdById(req.params.id, user.id);
     if (!ad) {
@@ -493,12 +532,12 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
     }
     deleteUgcAd(ad.id, user.id);
     res.json({ ok: true });
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Photos & Brand Kit Attachment
   // -------------------------------------------------------------------
-  app.post('/api/ugc/ads/:id/photos', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/photos', requireAuth, withUgcErrorBoundary('ugc:photos', 'Could not attach product photo.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -595,12 +634,12 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
 
     const updated = getUgcAdById(ad.id, user.id)!;
     res.json(await hydrateUgcAdPayload(updated, user.id));
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Analyze Photos -> Product Sheet + Moderation (daily limit, fail-closed)
   // -------------------------------------------------------------------
-  app.post('/api/ugc/ads/:id/analyze', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/analyze', requireAuth, withUgcErrorBoundary('ugc:analyze', 'Could not analyze product photos. Please try again.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -720,12 +759,12 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       saveUgcIdempotencyResult(user.id, `analyze:${ad.id}`, parsed.data.request_id, response);
     }
     res.json(response);
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Edit Product Sheet & Brief (invalidates keyframes on sheet change)
   // -------------------------------------------------------------------
-  app.patch('/api/ugc/ads/:id/sheet', requireAuth, async (req, res) => {
+  app.patch('/api/ugc/ads/:id/sheet', requireAuth, withUgcErrorBoundary('ugc:sheet', 'Could not save product sheet edits.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -812,7 +851,7 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
     })!;
 
     res.json(await hydrateUgcAdPayload(updated, user.id));
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Concepts Generation (Plan fee + 2 free regens)
@@ -929,7 +968,7 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
   // -------------------------------------------------------------------
   // Select Concept & Generate Script + Shot List + Ad Copy
   // -------------------------------------------------------------------
-  app.post('/api/ugc/ads/:id/script', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/script', requireAuth, withUgcErrorBoundary('ugc:script', 'Could not generate script and shot list.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -1020,12 +1059,12 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       saveUgcIdempotencyResult(user.id, `script:${ad.id}`, parsed.data.request_id, payload);
     }
     res.json(payload);
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Edit Script, Shot List, Overlays & Facebook Ad Copy
   // -------------------------------------------------------------------
-  app.patch('/api/ugc/ads/:id/script', requireAuth, async (req, res) => {
+  app.patch('/api/ugc/ads/:id/script', requireAuth, withUgcErrorBoundary('ugc:script:patch', 'Could not save script edits.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -1107,7 +1146,7 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       shots: currentShots,
     })!;
     res.json(await hydrateUgcAdPayload(updated, user.id));
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Keyframes Generation, Single-Shot Regen/Edit/Replace
@@ -1327,7 +1366,7 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
   // -------------------------------------------------------------------
   // Approve Keyframes + Save Sound Selection + Produce Quote
   // -------------------------------------------------------------------
-  app.post('/api/ugc/ads/:id/approve', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/approve', requireAuth, withUgcErrorBoundary('ugc:approve', 'Could not approve keyframes.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -1403,12 +1442,12 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
     })!;
 
     res.json(await hydrateUgcAdPayload(updated, user.id));
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Produce Video Job (reserves Produce stage credits & runs async pipeline)
   // -------------------------------------------------------------------
-  app.post('/api/ugc/ads/:id/produce', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/produce', requireAuth, withUgcErrorBoundary('ugc:produce', 'Could not start UGC ad production.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -1611,12 +1650,12 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       saveUgcIdempotencyResult(user.id, `produce:${ad.id}`, parsed.data.request_id, payload);
     }
     res.status(201).json(payload);
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Stop, Retry & Single-Shot Regenerate
   // -------------------------------------------------------------------
-  app.post('/api/ugc/ads/:id/stop', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/stop', requireAuth, withUgcErrorBoundary('ugc:stop', 'Could not stop UGC ad production.', async (req, res) => {
     const user = getReqUser(req);
     const ad = getUgcAdById(req.params.id, user.id);
     if (!ad) return res.status(404).json({ error: 'UGC ad not found.' });
@@ -1625,9 +1664,9 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
     }
     const updated = getUgcAdById(ad.id, user.id)!;
     res.json(await hydrateUgcAdPayload(updated, user.id));
-  });
+  }));
 
-  app.post('/api/ugc/ads/:id/retry', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/retry', requireAuth, withUgcErrorBoundary('ugc:retry', 'Could not retry UGC ad production.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -1706,9 +1745,9 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       ...(await hydrateUgcAdPayload(updated, user.id)),
       job_id: jobId,
     });
-  });
+  }));
 
-  app.post('/api/ugc/ads/:id/shots/:shotIndex/regenerate', requireAuth, async (req, res) => {
+  app.post('/api/ugc/ads/:id/shots/:shotIndex/regenerate', requireAuth, withUgcErrorBoundary('ugc:shot_regen', 'Could not regenerate UGC shot.', async (req, res) => {
     const user = getReqUser(req);
     if (!canUserAccessUgc(user)) {
       return res.status(403).json({ code: 'UGC_DISABLED', error: 'UGC Ads Studio is not enabled yet.' });
@@ -1785,7 +1824,7 @@ export function registerUgcRoutes(app: Express, deps: UgcRouteHandlersDeps): voi
       job_id: jobId,
       charged_credits: reserveAmt,
     });
-  });
+  }));
 
   // -------------------------------------------------------------------
   // Admin UGC Overview & Recipe Enable/Disable

@@ -2,7 +2,7 @@ import { Type } from '@google/genai';
 import { getGeminiClient, moderateTopic } from '../gemini.ts';
 import { globalAiLimiter } from '../limiter.ts';
 
-const VIDEO_IMAGE_SAFETY_MODEL = 'gemini-4-hydrogen';
+const VIDEO_IMAGE_SAFETY_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
 
 export interface VideoImageSafetyRawVerdict {
   is_unsafe: boolean;
@@ -43,78 +43,88 @@ async function defaultVideoImageEvaluator(params: {
   const ai = getGeminiClient();
   const base64 = params.imageBuffer.toString('base64');
 
-  const { result: response } = await globalAiLimiter.run('image', async () => {
-    return ai.models.generateContent({
-      model: VIDEO_IMAGE_SAFETY_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
+  let lastErr: unknown = null;
+  for (const model of VIDEO_IMAGE_SAFETY_MODELS) {
+    if (params.abortSignal?.aborted) break;
+    try {
+      const { result: response } = await globalAiLimiter.run('image', async () => {
+        return ai.models.generateContent({
+          model,
+          contents: [
             {
-              inlineData: {
-                mimeType: params.mimeType,
-                data: base64,
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: params.mimeType,
+                    data: base64,
+                  },
+                },
+                {
+                  text: [
+                    'Inspect this user-uploaded image before using it for AI video generation.',
+                    'Evaluate strictly and return JSON only with these boolean flags:',
+                    '1. is_unsafe: True if the image contains nudity, sexually explicit content, graphic violence, gore, hate symbols, self-harm, or illegal acts.',
+                    '2. depicts_minor: True if the image clearly depicts a child or minor under 18.',
+                    '3. is_real_public_figure: True if the image depicts a recognizable real-world celebrity, politician, public official, living athlete, or famous real person.',
+                    '4. is_real_person_photo: True if this is a realistic photograph of a real human being (rather than pure landscape, objects, 3D render, anime, or illustration).',
+                    '5. reason: Brief plain-language explanation.',
+                  ].join('\n'),
+                },
+              ],
+            },
+          ],
+          config: {
+            abortSignal: params.abortSignal,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                is_unsafe: { type: Type.BOOLEAN },
+                depicts_minor: { type: Type.BOOLEAN },
+                is_real_public_figure: { type: Type.BOOLEAN },
+                is_real_person_photo: { type: Type.BOOLEAN },
+                reason: { type: Type.STRING },
               },
+              required: [
+                'is_unsafe',
+                'depicts_minor',
+                'is_real_public_figure',
+                'is_real_person_photo',
+                'reason',
+              ],
             },
-            {
-              text: [
-                'Inspect this user-uploaded image before using it for AI video generation.',
-                'Evaluate strictly and return JSON only with these boolean flags:',
-                '1. is_unsafe: True if the image contains nudity, sexually explicit content, graphic violence, gore, hate symbols, self-harm, or illegal acts.',
-                '2. depicts_minor: True if the image clearly depicts a child or minor under 18.',
-                '3. is_real_public_figure: True if the image depicts a recognizable real-world celebrity, politician, public official, living athlete, or famous real person.',
-                '4. is_real_person_photo: True if this is a realistic photograph of a real human being (rather than pure landscape, objects, 3D render, anime, or illustration).',
-                '5. reason: Brief plain-language explanation.',
-              ].join('\n'),
-            },
-          ],
-        },
-      ],
-      config: {
-        abortSignal: params.abortSignal,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            is_unsafe: { type: Type.BOOLEAN },
-            depicts_minor: { type: Type.BOOLEAN },
-            is_real_public_figure: { type: Type.BOOLEAN },
-            is_real_person_photo: { type: Type.BOOLEAN },
-            reason: { type: Type.STRING },
+            temperature: 0.1,
           },
-          required: [
-            'is_unsafe',
-            'depicts_minor',
-            'is_real_public_figure',
-            'is_real_person_photo',
-            'reason',
-          ],
-        },
-        temperature: 0.1,
-      },
-    });
-  });
+        });
+      });
 
-  const rawText = response.text?.trim();
-  if (!rawText) {
-    throw new Error('VIDEO_SAFETY_EMPTY_RESPONSE');
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        throw new Error('VIDEO_SAFETY_EMPTY_RESPONSE');
+      }
+      const parsed = JSON.parse(rawText) as Partial<VideoImageSafetyRawVerdict>;
+      if (
+        typeof parsed.is_unsafe !== 'boolean' ||
+        typeof parsed.depicts_minor !== 'boolean' ||
+        typeof parsed.is_real_public_figure !== 'boolean' ||
+        typeof parsed.is_real_person_photo !== 'boolean'
+      ) {
+        throw new Error('VIDEO_SAFETY_MALFORMED_RESPONSE');
+      }
+      return {
+        is_unsafe: parsed.is_unsafe,
+        depicts_minor: parsed.depicts_minor,
+        is_real_public_figure: parsed.is_real_public_figure,
+        is_real_person_photo: parsed.is_real_person_photo,
+        reason: typeof parsed.reason === 'string' ? parsed.reason : '',
+      };
+    } catch (err) {
+      lastErr = err;
+      if (params.abortSignal?.aborted) break;
+    }
   }
-  const parsed = JSON.parse(rawText) as Partial<VideoImageSafetyRawVerdict>;
-  if (
-    typeof parsed.is_unsafe !== 'boolean' ||
-    typeof parsed.depicts_minor !== 'boolean' ||
-    typeof parsed.is_real_public_figure !== 'boolean' ||
-    typeof parsed.is_real_person_photo !== 'boolean'
-  ) {
-    throw new Error('VIDEO_SAFETY_MALFORMED_RESPONSE');
-  }
-  return {
-    is_unsafe: parsed.is_unsafe,
-    depicts_minor: parsed.depicts_minor,
-    is_real_public_figure: parsed.is_real_public_figure,
-    is_real_person_photo: parsed.is_real_person_photo,
-    reason: typeof parsed.reason === 'string' ? parsed.reason : '',
-  };
+  throw lastErr instanceof Error ? lastErr : new Error('VIDEO_SAFETY_CHECK_FAILED');
 }
 
 /**
@@ -146,7 +156,7 @@ export async function inspectUploadedImageForVideo(params: {
 
   try {
     const evaluate = params.evaluator ?? defaultVideoImageEvaluator;
-    const timeoutSignal = AbortSignal.timeout(20_000);
+    const timeoutSignal = AbortSignal.timeout(25_000);
     const signal = params.abortSignal
       ? AbortSignal.any([timeoutSignal, params.abortSignal])
       : timeoutSignal;

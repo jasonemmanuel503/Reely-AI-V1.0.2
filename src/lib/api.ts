@@ -32,7 +32,7 @@ const PRESERVED_5XX_ERROR_KEYS = new Set([
   'video.clipRegenFailed',
 ]);
 
-const DEFAULT_API_TIMEOUT_MS = 20_000;
+const DEFAULT_API_TIMEOUT_MS = 30_000;
 
 export type ApiFetchOptions = RequestInit & {
   timeoutMs?: number;

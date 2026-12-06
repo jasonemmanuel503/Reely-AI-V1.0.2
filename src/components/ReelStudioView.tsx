@@ -427,6 +427,7 @@ export const ReelStudioView: React.FC<{
           `/api/projects/${currProject.id}/scenes/${sceneId}/regenerate`,
           {
             method: 'POST',
+            timeoutMs: 120_000,
             body: JSON.stringify({
               narration_text: narration || undefined,
               regenerate_visual: opts.regenerateVisual,
@@ -497,6 +498,7 @@ export const ReelStudioView: React.FC<{
           balance: CreditBalance;
         }>(`/api/projects/${currProject.id}/scenes/${sceneId}/lipsync/regenerate`, {
           method: 'POST',
+          timeoutMs: 180_000,
           body: JSON.stringify({
             lipsync_model: modelId,
             consent_confirmed: consentConfirmed,
@@ -568,6 +570,7 @@ export const ReelStudioView: React.FC<{
           balance: CreditBalance;
         }>(`/api/projects/${currProject.id}/scenes/${sceneId}/sfx/regenerate`, {
           method: 'POST',
+          timeoutMs: 90_000,
           body: JSON.stringify({ sfx_prompt: cleanPrompt || undefined }),
         });
         setSceneDrafts((prev) => {
@@ -795,7 +798,7 @@ export const ReelStudioView: React.FC<{
       const res = await apiFetch<{
         job: JobItem | null;
         balance?: CreditBalance;
-      }>(`/api/projects/${project.id}/render`, { method: 'POST' });
+      }>(`/api/projects/${project.id}/render`, { method: 'POST', timeoutMs: 60_000 });
       if (res.balance) {
         onBalanceChange(res.balance);
       }
@@ -945,6 +948,7 @@ export const ReelStudioView: React.FC<{
           balance: CreditBalance;
         }>(`/api/projects/${currProject.id}/add-voice`, {
           method: 'POST',
+          timeoutMs: 120_000,
           body: JSON.stringify({
             voice_id: vId || null,
             voice_provider: vProv,
@@ -1695,6 +1699,7 @@ export const ReelStudioView: React.FC<{
         balance?: CreditBalance;
       }>(`/api/projects/${project.id}/generation/resume`, {
         method: 'POST',
+        timeoutMs: 45_000,
         body: JSON.stringify(confirmExtra ? { confirm_extra_cost: true } : {}),
       });
       setConfirmResumeExtraCost(null);

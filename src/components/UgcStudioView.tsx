@@ -665,6 +665,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
       const defaultLight = (catRecipe?.lighting_options?.[0] as UgcLightingOption) ?? 'clean_studio';
       const created = await apiFetch<HydratedAdResponse>('/api/ugc/ads', {
         method: 'POST',
+        timeoutMs: 30_000,
         body: JSON.stringify({
           request_id: makeRequestId('create'),
           category: selectedCategory,
@@ -720,6 +721,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/photos`,
         {
           method: 'POST',
+          timeoutMs: 45_000,
           body: JSON.stringify({
             slot,
             upload_id: uploaded.upload.id,
@@ -767,6 +769,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/analyze`,
         {
           method: 'POST',
+          timeoutMs: 120_000,
           body: JSON.stringify({
             request_id: makeRequestId('analyze'),
             product_name: productName.trim(),
@@ -806,6 +809,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/sheet`,
         {
           method: 'PATCH',
+          timeoutMs: 45_000,
           body: JSON.stringify({
             product_sheet: sheetDraft,
             brief: {
@@ -842,6 +846,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/concepts`,
         {
           method: 'POST',
+          timeoutMs: 90_000,
           body: JSON.stringify({ request_id: makeRequestId('concepts') }),
         },
       );
@@ -869,6 +874,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/script`,
         {
           method: 'POST',
+          timeoutMs: 90_000,
           body: JSON.stringify({
             request_id: makeRequestId('script'),
             concept_index: selectedConceptIdx,
@@ -937,6 +943,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/keyframes`,
         {
           method: 'POST',
+          timeoutMs: 180_000,
           body: JSON.stringify({ request_id: makeRequestId('keyframes') }),
         },
       );
@@ -959,6 +966,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/keyframes/${shotIndex}/regenerate`,
         {
           method: 'POST',
+          timeoutMs: 90_000,
           body: JSON.stringify({
             request_id: makeRequestId(`kf_${shotIndex}`),
             ...(prompt?.trim() ? { prompt: prompt.trim() } : {}),
@@ -999,6 +1007,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/keyframes/${shotIndex}/regenerate`,
         {
           method: 'POST',
+          timeoutMs: 90_000,
           body: JSON.stringify({
             request_id: makeRequestId(`kfr_${shotIndex}`),
             replacement_upload_id: uploaded.upload.id,
@@ -1024,6 +1033,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/approve`,
         {
           method: 'POST',
+          timeoutMs: 45_000,
           body: JSON.stringify({
             tier,
             voice_id: voiceId,
@@ -1053,6 +1063,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/produce`,
         {
           method: 'POST',
+          timeoutMs: 60_000,
           body: JSON.stringify({
             request_id: makeRequestId('produce'),
             tier,
@@ -1105,7 +1116,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
     try {
       const res = await apiFetch<HydratedAdResponse>(
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/retry`,
-        { method: 'POST', body: JSON.stringify({}) },
+        { method: 'POST', timeoutMs: 45_000, body: JSON.stringify({}) },
       );
       hydrateFromPayload(res, false);
       void onBalanceRefresh?.();
@@ -1123,7 +1134,7 @@ export const UgcStudioView: React.FC<UgcStudioViewProps> = ({
     try {
       const res = await apiFetch<HydratedAdResponse>(
         `/api/ugc/ads/${encodeURIComponent(ad.id)}/shots/${shotIndex}/regenerate`,
-        { method: 'POST', body: JSON.stringify({}) },
+        { method: 'POST', timeoutMs: 60_000, body: JSON.stringify({}) },
       );
       hydrateFromPayload(res, false);
       setStep(8);

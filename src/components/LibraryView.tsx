@@ -214,6 +214,7 @@ export const LibraryView: React.FC<{
       if (charModalMode === 'edit' && editingChar && !editingChar.is_preset) {
         await apiFetch<CharacterItem>(`/api/characters/${editingChar.id}`, {
           method: 'PATCH',
+          timeoutMs: 60_000,
           body: JSON.stringify(payload),
         });
         await onCharactersChanged();
@@ -221,6 +222,7 @@ export const LibraryView: React.FC<{
       } else {
         await apiFetch<CharacterItem>('/api/characters', {
           method: 'POST',
+          timeoutMs: 60_000,
           body: JSON.stringify(payload),
         });
         await onCharactersChanged();
@@ -268,6 +270,7 @@ export const LibraryView: React.FC<{
       try {
         await apiFetch(`/api/videos/${proj.id}/retry`, {
           method: 'POST',
+          timeoutMs: 45_000,
           body: JSON.stringify({}),
         });
         onRefreshProjects();
@@ -287,6 +290,7 @@ export const LibraryView: React.FC<{
     try {
       await apiFetch(`/api/projects/${proj.id}/retry`, {
         method: 'POST',
+        timeoutMs: 45_000,
         body: JSON.stringify(confirmOverwrite ? { confirm_overwrite: true } : {}),
       });
       setConfirmOverwriteProjectId(null);

@@ -118,6 +118,22 @@ export function assertSupabaseConfigured(opts?: { exitOnMissing?: boolean }): {
 
 let cachedClient: SupabaseClient | null = null;
 
+function createBoundedSupabaseFetch(): typeof fetch {
+  return (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const isStorageTransfer = urlStr.includes('/storage/v1/object/');
+    const timeoutMs = isStorageTransfer ? 60_000 : 25_000;
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal
+      ? typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([init.signal, timeoutSignal])
+        : init.signal
+      : timeoutSignal;
+    return fetch(input, { ...init, signal });
+  };
+}
+
 export function getSupabase(): SupabaseClient {
   if (!cachedClient) {
     const { url, serviceRoleKey } = assertSupabaseConfigured({ exitOnMissing: false });
@@ -126,6 +142,9 @@ export function getSupabase(): SupabaseClient {
         persistSession: false,
         autoRefreshToken: false,
         detectSessionInUrl: false,
+      },
+      global: {
+        fetch: createBoundedSupabaseFetch(),
       },
     });
   }
